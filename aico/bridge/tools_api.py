@@ -768,10 +768,8 @@ class ToolsAPIHandler:
                     "format": screenshot.get("format", "jpeg"),
                 }
                 return {"output": json.dumps(output), "is_error": False}
-            except BaseException as exc:
-                if state.input.contact_active and (
-                    isinstance(exc, asyncio.CancelledError) or not had_contact
-                ):
+            except BaseException:
+                if state.input.contact_active and not had_contact:
                     # Preserve the original failure. Cleanup can retry at release.
                     with suppress(Exception):
                         await state.input.release()
@@ -789,27 +787,9 @@ class ToolsAPIHandler:
         tool_input: dict[str, Any],
     ) -> dict[str, Any]:
         """Execute a MobileGym action and return result with screenshot."""
-        action_payload = action_to_dict(action)
-
         async def step_env(env: Any) -> dict[str, Any]:
-            started = time.monotonic()
-            step_result = await _maybe_await(env.step(action))
-            duration_ms = int((time.monotonic() - started) * 1000)
-
-            observation = _observation_value(step_result, "observation")
-            if observation is None:
-                observation = await _maybe_await(env.get_observation())
-
-            screenshot = _encode_observation_screenshot(observation)
-            state.log_action(
-                tool_name=tool_name,
-                tool_input=tool_input,
-                mobilegym_action=action_payload,
-                duration_ms=duration_ms,
-                error=None,
-                episode_id=episode,
-                screenshot=screenshot,
-            )
+            entry = await step_and_log(state, episode, env, action, tool_name, tool_input)
+            screenshot = entry["screenshot"]
 
             # Format output as post-action screenshot result
             output_data = {
@@ -837,6 +817,29 @@ class ToolsAPIHandler:
         handler.send_header("Content-Length", str(len(data)))
         handler.end_headers()
         handler.wfile.write(data)
+
+
+async def step_and_log(
+    state: BridgeEpisodeState, episode: Episode, env: Any, action: Any,
+    tool_name: str, tool_input: dict[str, Any],
+) -> dict[str, Any]:
+    """Record a completed step even if its post-action capture fails."""
+    started = time.monotonic()
+    result = await _maybe_await(env.step(action))
+    duration_ms = int((time.monotonic() - started) * 1000)
+    entry = state.log_action(
+        tool_name=tool_name, tool_input=tool_input, mobilegym_action=action_to_dict(action),
+        duration_ms=duration_ms, error=None, episode_id=episode,
+    )
+    try:
+        observation = _observation_value(result, "observation")
+        if observation is None:
+            observation = await _maybe_await(env.get_observation())
+        entry["screenshot"] = _encode_observation_screenshot(observation)
+    except BaseException as exc:
+        entry["error"] = f"screenshot failed: {exc or type(exc).__name__}"
+        raise
+    return entry
 
 
 async def _screenshot_result(env: Any) -> dict[str, Any]:

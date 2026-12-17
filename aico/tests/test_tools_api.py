@@ -304,6 +304,13 @@ def test_timed_out_keyboard_input_is_cancelled_before_later_actions():
     thread.start()
     state = BridgeEpisodeState(BlockingEnv(), loop)
     state.active_episode = Episode("ep-timeout")
+    state.input.contact_active = True
+    released = Event()
+
+    async def cancel_drag(script, args):
+        released.set()
+
+    state.env.page.evaluate = cancel_drag
     server = BridgeServer(state, host="127.0.0.1", port=0, request_timeout_sec=0.05)
     base_url = server.start()
     try:
@@ -319,6 +326,8 @@ def test_timed_out_keyboard_input_is_cancelled_before_later_actions():
         assert started.wait(timeout=1)
         assert cancelled.wait(timeout=1)
         assert state.env.page.keyboard.typed == []
+        assert not released.is_set()
+        assert state.input.contact_active
         follow_up = asyncio.run_coroutine_threadsafe(state.run_env(lambda env: "ready"), loop)
         assert follow_up.result(timeout=1) == "ready"
     finally:

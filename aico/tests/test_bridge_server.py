@@ -314,8 +314,7 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
         assert status == 200
         assert body["data"] == {"episode_id": "reset-ep1", "reset": True}
         assert bridge.state.active_episode_id == "reset-ep1"
-        assert bridge.env.reset_calls == 1
-        assert bridge.env.reset_app_ids == [[]]
+        assert bridge.env.reset_app_ids == [[], []]
 
         status, body = request_json(
             bridge.base_url,
@@ -325,7 +324,7 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
         )
         assert status == 200
         assert body["data"] == {"episode_id": "reset-ep2", "reset": True}
-        assert bridge.env.reset_app_ids == [[], ["settings"]]
+        assert bridge.env.reset_app_ids == [[], [], ["settings"]]
 
         status, body = request_json(
             bridge.base_url,
@@ -621,7 +620,7 @@ def test_setup_publishes_only_after_seed_and_retries_after_failure():
         assert future.result()[0] == 500
         assert bridge.state.active_episode_id is None
         assert request_json(bridge.base_url, "POST", "/api/setup", payload)[0] == 200
-        assert bridge.env.reset_calls == 2
+        assert bridge.env.reset_calls == 3
         assert request_json(bridge.base_url, "GET", "/api/phone-bridge/status")[1]["connected"]
 
 
@@ -1357,3 +1356,73 @@ def test_failed_drag_observation_cancels_new_contact():
         assert status == 500 and "capture failed" in body["error"]["message"]
         assert operations == ["drag_start", "cancel"]
         assert not bridge.state.input.contact_active
+
+
+def test_episode_start_resets_new_reservation_but_preserves_current_task_state():
+    with RunningBridge() as bridge:
+        async def clear_state(app_ids):
+            bridge.env.state = {}
+
+        bridge.env.reset = clear_state
+
+        def post(task, path):
+            return request_json(bridge.base_url, "POST", path, {"episode_id": task}, task_id=task)
+
+        assert post("a", "/api/setup")[0] == 200
+        bridge.env.state = {"apps": {"a": {}}}
+        assert post("a", "/episode/start")[0] == 200
+        assert post("a", "/state")[1]["data"] == {"apps": {"a": {}}}
+        assert post("a", "/api/release")[0] == 200
+        assert post("b", "/episode/start")[0] == 200
+        assert post("b", "/state")[1]["data"] == {}
+
+
+def test_drag_cleanup_retries_after_failure_and_tolerates_a_dead_page():
+    with RunningBridge() as bridge:
+        attempts = []
+
+        async def evaluate(script, args):
+            attempts.append(args["operation"])
+            if args["operation"] == "drag_start":
+                raise RuntimeError("drag interrupted")
+            if len(attempts) == 2:
+                raise RuntimeError("temporary failure")
+            raise RuntimeError("Page.evaluate: Page crashed")
+
+        bridge.env.page = types.SimpleNamespace(evaluate=evaluate)
+        assert start_episode(bridge)[0] == 200
+        status, body = request_json(bridge.base_url, "POST", "/api/providers/mnk", {
+            "operation": "drag_start", "drag_start": {"x": 100, "y": 200},
+        })
+        assert status == 500 and "drag interrupted" in body["error"]
+        assert bridge.state.input.contact_active
+        assert request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "next"})[0] == 200
+        assert attempts == ["drag_start", "cancel", "cancel"]
+        assert not bridge.state.input.contact_active
+        assert bridge.state.active_episode_id == "next"
+
+
+@pytest.mark.parametrize("path,payload", [
+    ("/tap", {"episode_id": "ep1", "x": 1, "y": 2}),
+    ("/api/tools/touch_gesture", {"input": {"type": "tap", "x": 1, "y": 2}}),
+])
+def test_completed_action_is_logged_when_capture_fails(path, payload):
+    with RunningBridge() as bridge:
+        async def fail_capture():
+            raise RuntimeError("no screenshot")
+
+        async def fail_step(action):
+            raise RuntimeError("no step")
+
+        assert start_episode(bridge)[0] == 200
+        bridge.env.observation = None
+        bridge.env.get_observation = fail_capture
+        assert request_json(bridge.base_url, "POST", path, payload)[0] == 500
+        bridge.env.step = fail_step
+        assert request_json(bridge.base_url, "POST", path, payload)[0] == 500
+        status, body = request_json(bridge.base_url, "POST", "/episode/end", {"episode_id": "ep1"})
+        assert status == 200
+        entry, = body["data"]["action_log"]
+        assert entry["episode_id"] == "ep1"
+        assert entry["screenshot"] is None
+        assert "no screenshot" in entry["error"]

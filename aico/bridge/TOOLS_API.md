@@ -105,9 +105,13 @@ curl -X POST http://localhost:8888/api/release \
   -d '{}'
 ```
 
-Only `/api/setup` and `/episode/start` reserve an environment. A new setup
-invalidates the previous episode before reset. The new episode becomes active
-after reset, initial state, foreground app and Phone Bridge setup all succeed.
+Only `/api/setup` and `/episode/start` reserve an environment. The first
+`/episode/start` on a new reservation resets the environment. Starting another
+episode on an initialized reservation preserves that task's simulator data.
+
+Setup invalidates the previous episode before reset. The new episode becomes
+active after reset, initial state, foreground app and Phone Bridge setup all
+succeed.
 On failure, retry setup or release the reservation. Requests for an inactive or
 replaced episode return HTTP 409, even when two episodes share the same ID.
 A standalone bridge also allows a screenshot before its first reservation.

@@ -5,7 +5,10 @@ The Agent retains its text-input engine and observes screenshots after each acti
 """
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any
+
+from bench_env.env.mobile_gym import _is_page_crash
 
 # Like Android's `cmd statusbar collapse`: close an open shade, otherwise hide the
 # soft keyboard. A swipe would start on keyboard keys and type a character.
@@ -134,13 +137,23 @@ class SimulatorInput:
             raise ValueError("drag contact already active; release it first")
         if operation != "drag_start" and not self.contact_active:
             raise ValueError("no active drag contact; call drag_start first")
+        # The browser installs a contact before evaluate() finishes. Treat
+        # even a partially completed drag as needing cancellation.
+        if operation == "drag_start":
+            self.contact_active = True
         try:
             await self.page.evaluate(_CONTACT, {"operation": operation, "point": point})
             self.contact_active = operation != "drag_release"
         except BaseException:
-            await self.release()
+            with suppress(Exception):
+                await self.release()
             raise
 
     async def release(self) -> None:
-        await self.page.evaluate(_CONTACT, {"operation": "cancel", "point": None})
+        try:
+            await self.page.evaluate(_CONTACT, {"operation": "cancel", "point": None})
+        except Exception as exc:
+            # A destroyed page has no surviving contact. Let reset rebuild it.
+            if not _is_page_crash(exc):
+                raise
         self.contact_active = False

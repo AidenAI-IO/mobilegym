@@ -59,6 +59,7 @@ class TaskRoute:
     state: "BridgeEpisodeState"
     setup_tokens: SetupTokenRegistry = field(default_factory=SetupTokenRegistry)
     released: bool = False
+    initialized: bool = False
 
     def check(self) -> None:
         if self.released:
@@ -200,6 +201,9 @@ class BridgeEpisodeState:
                 route.check()
             await self._await_pending_restart()
             await self.clear_episode()
+            if route is not None and not route.initialized:
+                await self._reset_locked([])
+                route.initialized = True
             self._publish(episode_id)
         return {"episode_id": episode_id}
 
@@ -219,25 +223,30 @@ class BridgeEpisodeState:
                 route.check()
             await self._await_pending_restart()
             await self.clear_episode()
-            reset_ran = False
-            for attempt in range(2):
-                reset = getattr(self.env, "reset", None)
-                if reset is None:
-                    break
-                try:
-                    await self._run_reset(reset, app_ids=app_ids)
-                    reset_ran = True
-                    break
-                except (asyncio.TimeoutError, TimeoutError) as exc:
-                    restarted = await self._restart_env_after_timeout(exc)
-                    if attempt == 0 and restarted:
-                        continue
-                    raise TimeoutError(
-                        f"environment reset timed out after {EPISODE_RESET_TIMEOUT_SEC}s: {exc}"
-                    ) from exc
+            if route is not None:
+                route.initialized = False
+            await self._reset_locked(app_ids)
             app = await configure(self.env) if configure else None
             self._publish(episode_id, app)
-        return {"episode_id": episode_id, "reset": reset_ran}
+            if route is not None:
+                route.initialized = True
+        return {"episode_id": episode_id, "reset": True}
+
+    async def _reset_locked(self, app_ids: list[str] | None) -> None:
+        for attempt in range(2):
+            reset = getattr(self.env, "reset", None)
+            if reset is None:
+                raise BridgeEpisodeError("environment does not support reset")
+            try:
+                await self._run_reset(reset, app_ids=app_ids)
+                return
+            except (asyncio.TimeoutError, TimeoutError) as exc:
+                restarted = await self._restart_env_after_timeout(exc)
+                if attempt == 0 and restarted:
+                    continue
+                raise TimeoutError(
+                    f"environment reset timed out after {EPISODE_RESET_TIMEOUT_SEC}s: {exc}"
+                ) from exc
 
     async def _run_reset(
         self,

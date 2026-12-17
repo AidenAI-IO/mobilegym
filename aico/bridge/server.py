@@ -16,7 +16,7 @@ from aico.protocol.mnk_provider import execute_mnk_request
 from aico.protocol.screenshot_encoding import screenshot_quality
 from aico.protocol.setup_token_registry import setup_token_from_payload
 
-from .actions import action_to_dict, build_action
+from .actions import build_action
 from .aico_app import (
     AicoAppSession,
     command_timeout_sec,
@@ -42,7 +42,7 @@ from .protocol import (
     parse_initial_state,
 )
 from .relay_websocket import ServerWebSocket, WebSocketClosed, WebSocketProtocolError, accept_key
-from .tools_api import ToolsAPIHandler, future_result
+from .tools_api import ToolsAPIHandler, future_result, step_and_log
 
 
 ACTION_ENDPOINTS = {"tap", "swipe", "drag", "type_text", "key", "back", "home", "wait"}
@@ -497,30 +497,14 @@ def _handler_for(bridge: BridgeServer):
             state, episode = self._request_episode(payload)
             tool_input = {key: value for key, value in payload.items() if key != "episode_id"}
             action = build_action(name, tool_input)
-            action_payload = action_to_dict(action)
 
             async def step_env(env: Any) -> dict[str, Any]:
-                started = time.monotonic()
-                step_result = await _maybe_await(env.step(action))
-                duration_ms = int((time.monotonic() - started) * 1000)
-                observation = _observation_value(step_result, "observation")
-                if observation is None:
-                    observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
-                log_entry = state.log_action(
-                    tool_name=name,
-                    tool_input=tool_input,
-                    mobilegym_action=action_payload,
-                    duration_ms=duration_ms,
-                    error=None,
-                    episode_id=episode,
-                    screenshot=screenshot,
-                )
+                log_entry = await step_and_log(state, episode, env, action, name, tool_input)
                 return {
                     "ok": True,
                     "message": "ok",
                     "action_id": log_entry["action_id"],
-                    "screenshot": screenshot,
+                    "screenshot": log_entry["screenshot"],
                 }
 
             result = bridge.submit_to_state(state, state.run_env(step_env, episode=episode))
