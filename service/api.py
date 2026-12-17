@@ -101,8 +101,10 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
         return Response(status_code=204)
 
     @app.get(path + "/state")
-    async def state(phone: Phone):
+    async def state(phone: Phone, require_commit: bool = False):
         try:
+            if require_commit:
+                return await phone.env.get_final_state()
             return await phone.env.get_state()
         except RuntimeError as exc:
             raise HTTPException(503, "State unavailable") from exc

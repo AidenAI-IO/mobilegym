@@ -15,6 +15,20 @@ conflict with upstream's `README.md`.
 - Feature and fix branches start from `main` and merge back through pull
   requests.
 
+## Device server evaluation
+
+`integration/device-server` combines fork main at `dc3cae35`, upstream
+`feat/device-server` at `1d4881ee`, browser recovery (#7) and phone leases (#8).
+It is an evaluation branch. Keep deployments pinned to their existing versions
+until the [score-affecting changes](CHANGELOG.md) have been evaluated with
+matching data and repeat runs.
+
+The [virtual phone API](service/README.md) allocates Chromium instances and
+serves actions and screenshots. Upstream owns device state, files and catalogs.
+The caller owns task routing, scoring and its Environment Bridge. ScrollLab
+keeps scroll evidence in the page registry so a fling never queues device
+writes per frame. A reset clears that evidence.
+
 ## Syncing upstream
 
 Sync at least once a month, and before every service release.
@@ -50,7 +64,7 @@ the shared history.
 
 | Change | Files |
 | --- | --- |
-| Reset shares one deadline across `resetState`, navigation, readiness and app data loading; an explicit empty `app_ids` list skips eager loading; timeouts report the phase that stalled | `bench_env/env/mobile_gym.py`, `os/data/selectAppDataLoaders.ts`, `os/OSContext.tsx` |
+| Reset shares one deadline across state clearing, navigation, readiness and app data loading. Retries clear device state again after navigation. | `bench_env/env/mobile_gym.py`, `os/data/selectAppDataLoaders.ts`, `os/sim/simApi.ts` |
 | Reset rebuilds a crashed page once within the original timeout. It reuses a connected browser and replaces a disconnected one. | `bench_env/env/mobile_gym.py`, `bench_env/tests/common/test_reset_recovery.py` |
 | Android fling inertia for swipe release | `os/androidFling.ts`, `os/simInput.ts` |
 | ScrollLab app with fixed scroll targets for scroll regression suites and native app launch | `apps/ScrollLab/`, `bench_env/env/mobile_gym.py` |

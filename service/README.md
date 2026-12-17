@@ -5,6 +5,20 @@ session owns an isolated headless Chromium browser, started on demand. One
 process manages the session registry and limits concurrent phones. Clients
 need only HTTP, a service key for allocation and a token per phone.
 
+## Device server integration
+
+The preview hosts the simulator and the upstream [device server](../docs/platform/state/device-server.md)
+under `/__device`. Keep both private. A phone lease owns a browser and may span
+multiple device sessions. A normal reset creates a fresh device session while
+the lease ID and token stay valid. Closing the phone asks the page to release
+its device session. After a browser crash the device server can reclaim the
+abandoned session through expiry.
+
+Use the companion data matching the simulator revision for apps that need
+external assets. See the [dataset instructions](../README.md) and
+[license](../LICENSE-DATA). A successful Clock smoke test only verifies the
+local service path.
+
 ## Start locally
 
 Build and start the simulator from the repository root.
@@ -82,8 +96,12 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | POST /reset | Reset and preload optional `app_ids`, then return 204 |
 | GET /screenshot | Return the current screen as JPEG |
 | POST /actions | Apply one action and return its resulting JPEG in the same response |
-| GET /state | Read structured simulator state |
+| GET /state | Read structured simulator state. Add `?require_commit=true` to wait for device writes and check for missing data |
 | GET /route | Read the active app and path, or an empty object on the home screen |
+
+Use `GET /state?require_commit=true` for final evidence. If the device cannot
+confirm the snapshot, treat the error as an environment failure. An ordinary
+state read can still contain uncommitted changes.
 
 Coordinates are normalized to 0–1000 on each axis. Durations are in
 milliseconds. Use `{"type":"CLICK","point":[500,250]}` for a tap or
@@ -106,5 +124,14 @@ milliseconds. Record client elapsed time separately for transport comparisons.
 
 ```bash
 python -m pip install httpx pytest-asyncio
-python -m pytest -q --asyncio-mode=auto service/tests
+python -m pytest -q service/tests
+```
+
+## Browser integration test
+
+With Chromium installed and the preview running, check that a Notes change
+reaches the device server, reset discards it and release deletes the new session.
+
+```bash
+MOBILEGYM_TEST_WEB_URL=http://127.0.0.1:4173 python -m pytest -q service/tests
 ```

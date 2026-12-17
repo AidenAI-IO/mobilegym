@@ -63,6 +63,19 @@ async def test_owner_and_action_isolation(api):
 
 
 @pytest.mark.asyncio
+async def test_committed_snapshot_never_falls_back_to_unconfirmed_state(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    env.get_state.return_value = {"draft": True}
+    env.get_final_state.side_effect = [{"saved": True}, RuntimeError("unsaved device writes")]
+    assert (await c.get(path + "/state", headers=auth)).json() == {"draft": True}
+    committed = path + "/state?require_commit=true"
+    assert (await c.get(committed, headers=auth)).json() == {"saved": True}
+    assert (await c.get(committed, headers=auth)).status_code == 503
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("slow", [False, True])
 async def test_opening_and_closing_count_against_capacity(api, monkeypatch, slow):
     c, pool = api
