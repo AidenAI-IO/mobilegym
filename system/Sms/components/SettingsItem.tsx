@@ -3,6 +3,7 @@ import { IcNavForward } from '../res/icons';
 import { isToggle } from '../types';
 import type { SettingsToggle, SettingsNavItem } from '../types';
 import { useSmsGestures } from '../hooks/useSmsGestures';
+import { routes } from '../routes';
 
 interface SettingsItemProps {
     item: SettingsToggle | SettingsNavItem;
@@ -34,28 +35,16 @@ export const SettingsItem: React.FC<SettingsItemProps> = ({
     onValueChange,
     showDivider = true,
 }) => {
-    const { go } = useSmsGestures();
+    const { bindNav } = useSmsGestures();
 
-    const handleClick = () => {
-        if (!isToggle(item) && item.targetPage) {
-            if (item.targetPage === '/settings/free-network-sms') {
-                go('settings.free-network.open');
-                return;
-            }
-            if (item.targetPage === '/settings/advanced') {
-                go('settings.advanced.open');
-                return;
-            }
-            if (item.targetPage === '/settings/5g-message') {
-                go('settings.5g.open');
-                return;
-            }
-            if (item.targetPage.startsWith('/settings/')) {
-                go('settings.placeholder.open');
-                return;
-            }
-        }
-    };
+    const openTarget = (() => {
+        if (isToggle(item) || !item.targetPage) return undefined;
+        if (item.targetPage === '/settings/free-network-sms') return bindNav(routes.settingsFreeNetworkSms);
+        if (item.targetPage === '/settings/advanced') return bindNav(routes.settingsAdvanced);
+        if (item.targetPage === '/settings/5g-message') return bindNav(routes.settings5gMessage);
+        if (item.targetPage.startsWith('/settings/')) return bindNav(routes.settingsPlaceholder);
+        return undefined;
+    })();
 
     const isToggleItem = isToggle(item);
     const currentValue = value ?? false;
@@ -64,7 +53,7 @@ export const SettingsItem: React.FC<SettingsItemProps> = ({
         <div>
             <div
                 className={`flex items-center px-5 py-3.5 ${!isToggleItem ? 'active:bg-gray-50' : ''}`}
-                onClick={!isToggleItem ? handleClick : undefined}
+                {...openTarget}
             >
                 <div className="flex-1 min-w-0">
                     <div className="text-[16px] text-app-text">{item.title}</div>

@@ -15,6 +15,11 @@ import { getLocale } from '../locale';
 import PackageManagerService from '../PackageManagerService';
 import { AppErrorBoundary } from '../components/AppErrorBoundary';
 import { AppLaunchSplash } from '../components/AppLaunchSplash';
+import { holdBusy } from '../idle';
+import { awaitLaunchData } from '../device/deviceStore';
+import { ensureOsStoresSynced } from '../createOsStore';
+import { initFileSystem } from '../FileSystemService';
+import { ensureProvidersSynced } from '../providers/providerStore';
 import { runAppDataLoaderModule, type AppDataLoaderModule } from '../appDataLoaderReady';
 
 export const APP_REGISTRY: AppManifest[] = [
@@ -48,10 +53,16 @@ const appModules = import.meta.glob<{ default: ComponentType<any> }>(
   ['../../apps/*/*App.tsx', '../../system/*/*App.tsx'],
 );
 
+// Pages read the file system mirror synchronously on mount (a file list, a photo
+// grid), so an app opens once the mirror holds the session's files, or after the
+// cap if the request hangs (its readers re-read when the mirror fills in). An app
+// that opened without them is an environment error for the episode.
+const FILE_SYSTEM_WAIT_MS = 5000;
+
 // Data loaders: 让 App 的 lazy 包装 await preload + hydrateStore + waitReady
 // 完成后再返回 component。这样 Suspense fallback (AppLaunchSplash) 自动跨越
 //   - 模块下载（小，几十 KB）
-//   - 数据加载（大，13MB JSON.parse / sqlite-wasm deserialize）
+//   - 数据加载（如 DeviceServer 初始同步与目录/快照加载）
 // 直到数据 ready，真实 App 才挂载——彻底消除"App 进了但 base feed 是空的"race。
 // 不需要每个 App 自己再 useEffect(() => preload()) 或 isBaseLoaded splash gate。
 //
@@ -80,12 +91,23 @@ for (const [path, importFn] of Object.entries(appModules)) {
   const appId = dirToAppId.get(m[2]);
   if (appId && !AppComponents[appId]) {
     const dataLoaderFn = dataLoaderByAppId.get(appId);
-    AppComponents[appId] = lazy(async () => {
-      if (dataLoaderFn) {
-        const loaderMod = await dataLoaderFn();
-        await runAppDataLoaderModule(loaderMod);
-      }
-      return importFn();
+    AppComponents[appId] = lazy(() => {
+      const load = (async () => {
+        // Shared data the app reads on its first render: files, OS session stores, and contacts / SMS / media.
+        await Promise.all([
+          awaitLaunchData('fs.init', initFileSystem(), FILE_SYSTEM_WAIT_MS),
+          awaitLaunchData('os.sync', ensureOsStoresSynced(), FILE_SYSTEM_WAIT_MS),
+          awaitLaunchData('providers.sync', ensureProvidersSynced(), FILE_SYSTEM_WAIT_MS),
+        ]);
+        if (dataLoaderFn) {
+          const loaderMod = await dataLoaderFn();
+          await runAppDataLoaderModule(loaderMod);
+        }
+        return importFn();
+      })();
+      // The launch splash is static while the chunk loads: not idle until the app mounts.
+      holdBusy(load);
+      return load;
     });
   }
 }

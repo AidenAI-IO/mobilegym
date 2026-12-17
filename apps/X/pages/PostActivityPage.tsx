@@ -1,23 +1,26 @@
 import React from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useLocation } from 'react-router-dom';
 import { useXStore, selectEffectiveFollowedSet } from '../state';
-import { useXHydratedPosts, useXResolvedPost } from '../data/view';
+import { useXHydratedPosts, useXResolvedPostQuery } from '../data/view';
 import { useXGestures } from '../hooks/useXGestures';
 import { XImage } from '../components/XMedia';
 import { useXStrings } from '../hooks/useXStrings';
 import type { XPost, XUser } from '../types';
 import { IcSort } from '../res/icons';
+import { routes } from '../routes';
+import { cdn } from '../../../os/utils/cdn';
 export const PostActivityPage: React.FC = () => {
   const { id } = useParams();
   const posts = useXHydratedPosts();
-  const post = useXResolvedPost(id || '');
+  const { post, loading: postLoading } = useXResolvedPostQuery(id || '');
   const toggleFollow = useXStore(s => s.toggleFollow);
   const followedSet = useXStore(selectEffectiveFollowedSet);
   const isFollowing = (userId: string) => followedSet.has(userId);
-  const { bindBack, bindTap, go } = useXGestures();
+  const { bindBack, bindNav, bindTap, nav } = useXGestures();
   const s = useXStrings();
   const [activeTab, setActiveTab] = React.useState<'quotes' | 'retweets'>('quotes');
-  const [showSortMenu, setShowSortMenu] = React.useState(false);
+  // The sort menu lives in the URL (?sheet=sort): system back closes it.
+  const showSortMenu = new URLSearchParams(useLocation().search).get('sheet') === 'sort';
   const [sortMethod, setSortMethod] = React.useState<'popular' | 'recent'>('popular');
 
   const quotes = React.useMemo(() => {
@@ -33,12 +36,12 @@ export const PostActivityPage: React.FC = () => {
   // Mock retweeter 列表 — 用于"谁转推了这条推文"展示, 不与 base data 关联。
   // 遵守 data contract: id 即 handle (无 @ 前缀), 没有独立的 handle 字段。
   const retweeters = React.useMemo<XUser[]>(() => [
-    { id: '__Ishq_', name: 'Ishq🏵️', avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Ishq', verified: true, following: 100, followers: 200 },
-    { id: 'RishiAjnoti', name: 'Rishi Ajnoti', avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Rishi', verified: true, bio: 'Creator', following: 50, followers: 300 },
-    { id: 'Aliya562219', name: 'Kira_life 🇺🇸', avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Kira', verified: true, bio: 'X Creator | Turning thoughts, life lessons, and powerful quotes into daily inspiration for every soul', following: 120, followers: 400 },
-    { id: 'SherriVermaat', name: 'Sherri', avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Sherri', verified: true, bio: 'Passionate about my friends, inspirational quotes, art, MAGA CONSERVATIVE🇺🇸 SAVE AMERICA ✝️ NO DMS', following: 200, followers: 500 },
-    { id: 'sankichi48', name: 'さんきち👍✨', avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Sankichi', verified: true, bio: '戦国武将⚔️ 武田信玄の名言', following: 300, followers: 600 },
-    { id: 'CG97POV', name: 'PlayerOneVideogamer', avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=PlayerOne', verified: true, bio: '🇺🇸 1st. Gamer!', following: 400, followers: 700 },
+    { id: '__Ishq_', name: 'Ishq🏵️', avatar: cdn('x/static/avatar-ishq.svg'), verified: true, following: 100, followers: 200 },
+    { id: 'RishiAjnoti', name: 'Rishi Ajnoti', avatar: cdn('x/static/avatar-rishi.svg'), verified: true, bio: 'Creator', following: 50, followers: 300 },
+    { id: 'Aliya562219', name: 'Kira_life 🇺🇸', avatar: cdn('x/static/avatar-kira.svg'), verified: true, bio: 'X Creator | Turning thoughts, life lessons, and powerful quotes into daily inspiration for every soul', following: 120, followers: 400 },
+    { id: 'SherriVermaat', name: 'Sherri', avatar: cdn('x/static/avatar-sherri.svg'), verified: true, bio: 'Passionate about my friends, inspirational quotes, art, MAGA CONSERVATIVE🇺🇸 SAVE AMERICA ✝️ NO DMS', following: 200, followers: 500 },
+    { id: 'sankichi48', name: 'さんきち👍✨', avatar: cdn('x/static/avatar-sankichi.svg'), verified: true, bio: '戦国武将⚔️ 武田信玄の名言', following: 300, followers: 600 },
+    { id: 'CG97POV', name: 'PlayerOneVideogamer', avatar: cdn('x/static/avatar-playerone.svg'), verified: true, bio: '🇺🇸 1st. Gamer!', following: 400, followers: 700 },
   ], []);
 
   if (!post) {
@@ -48,7 +51,7 @@ export const PostActivityPage: React.FC = () => {
           <button className="text-app-text mr-4" {...bindBack()}>←</button>
           <div className="font-bold text-lg">{s.post_activity_title}</div>
         </div>
-        <div className="mt-6 text-gray-500">{s.post_not_found}</div>
+        {!postLoading && <div className="mt-6 text-gray-500">{s.post_not_found}</div>}
       </div>
     );
   }
@@ -63,7 +66,7 @@ export const PostActivityPage: React.FC = () => {
         <div className="font-bold text-lg">{s.post_activity_title}</div>
         <div className="ml-auto">
           {activeTab === 'quotes' && (
-            <button className="text-app-text p-2" onClick={() => setShowSortMenu(true)} aria-label={s.post_sort_quotes}>
+            <button className="text-app-text p-2" {...bindNav(routes.statusActivity, { params: { id: id as string }, search: { sheet: 'sort' }, keep: ['tab'] })} aria-label={s.post_sort_quotes}>
               <IcSort size={20} />
             </button>
           )}
@@ -101,7 +104,7 @@ export const PostActivityPage: React.FC = () => {
                 <div
                   key={quote.id}
                   className="border-b border-app-border p-4 active:bg-black/5 cursor-pointer transition-colors"
-                  {...bindTap('status.open', { params: { id: quote.id } })}
+                  {...bindNav(routes.status, { params: { id: quote.id } })}
                 >
                   <div className="flex">
                     <div className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden shrink-0">
@@ -135,11 +138,11 @@ export const PostActivityPage: React.FC = () => {
                 <div
                   key={i}
                   className="border-b border-app-border p-4 active:bg-black/5 cursor-pointer transition-colors"
-                  {...bindTap('status.open', { params: { id: `mock_quote_${i}` } })}
+                  {...bindNav(routes.status, { params: { id: `mock_quote_${i}` } })}
                 >
                   <div className="flex">
                     <div className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden shrink-0">
-                      <XImage src={`https://api.dicebear.com/7.x/avataaars/svg?seed=Quote${i}`} alt="" className="w-full h-full object-cover" />
+                      <XImage src={cdn(`x/static/avatar-quote${i}.svg`)} alt="" className="w-full h-full object-cover" />
                     </div>
                     <div className="flex-1">
                       <div className="flex items-center text-gray-500 text-sm">
@@ -173,7 +176,7 @@ export const PostActivityPage: React.FC = () => {
               <div
                 key={user.id}
                 className="flex items-center justify-between p-4 border-b border-app-border active:bg-black/5 transition-colors cursor-pointer"
-                {...bindTap('user.open.fromPost', { params: { id: user.id } })}
+                {...bindNav(routes.user, { params: { id: user.id } })}
               >
                 <div className="flex items-start flex-1 mr-4">
                   <div className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden shrink-0">
@@ -205,7 +208,7 @@ export const PostActivityPage: React.FC = () => {
       {/* Sort Menu Bottom Sheet */}
       {showSortMenu && (
         <div className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center">
-          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setShowSortMenu(false)} />
+          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" {...bindBack()} />
           <div className="relative bg-white text-black w-full max-w-sm rounded-t-2xl sm:rounded-2xl overflow-hidden animate-in slide-in-from-bottom-10 fade-in-0 duration-200">
             <div className="p-4">
               <div className="font-bold text-lg mb-4 text-center">{s.post_sort_quotes}</div>
@@ -213,7 +216,7 @@ export const PostActivityPage: React.FC = () => {
                 <button
                   key={method}
                   className="w-full flex items-center justify-between p-4 hover:bg-gray-50 rounded-xl transition-colors"
-                  onClick={() => { setSortMethod(method); setShowSortMenu(false); }}
+                  {...bindTap({ kind: 'action', id: 'x.activity.sort.select' }, { params: { sort: method }, onTrigger: () => { setSortMethod(method); nav.back(); } })}
                 >
                   <div className="font-bold text-lg">{method === 'popular' ? s.post_sort_popular : s.post_sort_recent}</div>
                   {sortMethod === method ? (
@@ -227,7 +230,7 @@ export const PostActivityPage: React.FC = () => {
               ))}
             </div>
             <div className="p-2 pt-0">
-              <button className="w-full py-3.5 font-bold rounded-full bg-gray-100 active:bg-gray-200 transition-colors" onClick={() => setShowSortMenu(false)}>
+              <button className="w-full py-3.5 font-bold rounded-full bg-gray-100 active:bg-gray-200 transition-colors" {...bindBack()}>
                 {s.common_cancel}
               </button>
             </div>

@@ -41,7 +41,7 @@ Image / video resources should be loaded with `<img src>` / `<video src>` direct
 
 ### Gateway endpoints
 
-The gateway runs as part of `vite.config.ts`'s dev server and exposes two paths:
+The gateway runs as part of the Vite dev/preview server (`scripts/vite/apiGatewayPlugin.ts`) and exposes two paths:
 
 | Endpoint | When | Body |
 |---|---|---|
@@ -54,7 +54,7 @@ The gateway runs as part of `vite.config.ts`'s dev server and exposes two paths:
 
 The gateway maintains a per-session cookie jar so multiple App tabs/scenarios don't share `Set-Cookie` state.
 
-- Session id: a UUID stored in `localStorage` under `mobile-gym:gw:session`, generated lazily on first call.
+- Session id: a UUID generated lazily in memory per `DeviceClient` session generation (automatically rotated on episode reset).
 - Every gateway request includes header `x-gw-session: <uuid>`.
 - The gateway parses upstream `Set-Cookie` into the jar keyed by that session id, and on subsequent requests auto-prepends `Cookie:` from the jar.
 - If the caller explicitly sets a `Cookie` header in `init.headers`, the gateway **respects it** and does not auto-prepend — explicit beats jar.
@@ -75,7 +75,7 @@ Three explicit exceptions to "go through NetworkService":
 2. **Vite dev-server endpoints** that already live under `/api/...`. These resolve same-origin and don't go through the cross-origin gateway path.
 3. **`<img src>` / `<video src>`** for CDN-hosted media. The browser's resource pipeline already handles caching, range requests, and decoding; routing it through the gateway would force everything to RAM-buffer.
 
-Direct `fetch()` calls anywhere else are bugs — see `docs/pending/tofix.md` for the current known violators (Spotify, Map).
+Direct `fetch()` calls anywhere else are bugs and should be routed through `netFetch` / `netJson`.
 
 ## What's not implemented
 
@@ -83,7 +83,7 @@ Direct `fetch()` calls anywhere else are bugs — see `docs/pending/tofix.md` fo
 - **Network mocks / bench scenario injection**: there's no `__SIM_NET__`-style global to intercept outbound traffic per task.
 - **Gateway-side response cache**: only the 404 cache exists. App-level caches (Weather 5-min, geocoding 10-min) are app responsibility.
 
-These are deliberate gaps — record them in `docs/pending/` if they ever become a blocker.
+These are deliberate gaps — track them in an issue if they ever become a blocker.
 
 ## Related Docs
 

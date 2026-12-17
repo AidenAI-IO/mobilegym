@@ -1,12 +1,13 @@
 import ContentProvider from '../ContentProvider';
 import ContentResolver from '../ContentResolver';
-import { createOsStore } from '../createOsStore';
+import { createProviderStore } from './providerStore';
 import { NotificationService } from '../NotificationService';
 import * as TimeService from '../TimeService';
 import { ensureContactsProviderRegistered } from './ContactsProvider';
 import type { ContentUri, ContentValues, Cursor } from '../types/content';
 import type { Conversation, Message } from '../../system/Sms/types';
 import smsDefaults from './defaults/sms.json';
+import { base36, nextStream, pick } from '../RandomService';
 
 type MessagesByConversationId = Record<string, Message[]>;
 
@@ -16,11 +17,11 @@ export interface SmsProviderState {
 }
 
 const randomId = (prefix: string) =>
-  `${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;
+  `${prefix}_${base36(nextStream(`sms.${prefix}`), 8)}${TimeService.now().toString(36).slice(-4)}`;
 
 const pickAvatarColor = () => {
   const palette = ['#07C160', '#3482FF', '#FF6B00', '#7C3AED', '#06B6D4', '#EF4444', '#F59E0B', '#10B981'];
-  return palette[Math.floor(Math.random() * palette.length)];
+  return pick(nextStream('sms.avatarColor'), palette);
 };
 
 const defaultState: SmsProviderState = {
@@ -28,15 +29,8 @@ const defaultState: SmsProviderState = {
   messagesByConversationId: structuredClone(smsDefaults.messagesByConversationId) as MessagesByConversationId,
 };
 
-export const useSmsProviderStore = createOsStore<SmsProviderState>(
-  'provider.sms',
-  defaultState,
-  {
-    persistName: 'provider_sms',
-    registerToServiceRegistry: false,
-    registerToProviderRegistry: true,
-  },
-);
+// Kept in the device session (see providerStore.ts), not in localStorage.
+export const useSmsProviderStore = createProviderStore<SmsProviderState>('sms', defaultState);
 
 function updateConversationThread(
   conversationId: string,
@@ -62,12 +56,24 @@ function updateConversationThread(
   });
 }
 
+function smsPhoneKey(phoneNumber: string): string {
+  const digits = phoneNumber.replace(/\D/g, '');
+  return digits.length === 13 && digits.startsWith('86') ? digits.slice(2) : digits;
+}
+
 function ensureConversationInternal(recipient: string, phoneNumber?: string): string {
   const normalized = recipient.trim();
   if (!normalized) return '';
 
-  // Try to find existing conversation by sender name
-  const existing = useSmsProviderStore.getState().conversations.find((conversation) => conversation.sender === normalized);
+  const conversations = useSmsProviderStore.getState().conversations;
+  const phoneKey = phoneNumber ? smsPhoneKey(phoneNumber) : '';
+  if (phoneKey) {
+    const byPhone = conversations.find((c) => c.phoneNumber && smsPhoneKey(c.phoneNumber) === phoneKey);
+    if (byPhone) return byPhone.id;
+  }
+
+  // Legacy threads can have a sender name without an attached phone number.
+  const existing = conversations.find((c) => c.sender === normalized && (!phoneNumber || !c.phoneNumber));
   if (existing) {
     // If found but missing phoneNumber, patch it if we now have one
     if (phoneNumber && !existing.phoneNumber) {
@@ -77,14 +83,6 @@ function ensureConversationInternal(recipient: string, phoneNumber?: string): st
       });
     }
     return existing.id;
-  }
-
-  // Also try finding by phoneNumber if provided
-  if (phoneNumber) {
-    const byPhone = useSmsProviderStore.getState().conversations.find(
-      (c) => c.phoneNumber === phoneNumber,
-    );
-    if (byPhone) return byPhone.id;
   }
 
   const conversationId = randomId('conv');

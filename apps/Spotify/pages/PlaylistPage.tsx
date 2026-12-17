@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { IcNavBackArrow, IcClock, IcHeart, IcMoreVertical, IcPlay, IcDownloadCircle, IcShuffle, IcPause } from '../res/icons';
 import { SPOTIFY_CONFIG } from '../data';
 import type { SpotifyArtist, SpotifyPlaylist, SpotifyTrack } from '../types';
-import { loadPlaylistTracks } from '../data/loader';
+import { loadAlbumTrackEntry, loadPlaylistTracks } from '../data/loader';
 import { useSpotifyStore, selectLikedSongIds } from '../state';
 import { useShallow } from 'zustand/react/shallow';
 import { PlayingIndicator } from '../components/PlayingIndicator';
@@ -17,6 +17,8 @@ import { localizeSpotifyText } from '../utils/localizeSpotifyText';
 import { useVirtualList } from '../../../os/hooks/useVirtualList';
 import { inferLargeArtworkUrl } from '../utils/artwork';
 import { lookupITunes } from '../utils/itunes';
+import { pick, shuffle as shuffleWith, stream } from '../../../os/RandomService';
+import { routes } from '../routes';
 // 扩充一些 Mock 歌曲数据以丰富详情页
 const MOCK_TRACKS: SpotifyTrack[] = [
     ...SPOTIFY_CONFIG.startListening,
@@ -28,7 +30,7 @@ export const PlaylistPage: React.FC = () => {
     const isEnglish = locale === 'en';
     const { id } = useParams<{ id: string }>();
     const [searchParams] = useSearchParams();
-    const { bindTap, bindBack, back } = useSpotifyGestures();
+    const { bindTap, bindBack, back, bindNav } = useSpotifyGestures();
     const s = useSpotifyStrings();
     const { currentTrack, isPlaying, customPlaylists, queue, recentPlays, likedSongs, shuffle } = useSpotifyStore(useShallow(s => ({
         currentTrack: s.currentTrack, isPlaying: s.isPlaying, customPlaylists: s.customPlaylists,
@@ -62,7 +64,7 @@ export const PlaylistPage: React.FC = () => {
         if (title?.includes('周杰伦') || foundPlaylist?.subtitle?.includes('周杰伦')) {
             pool = pool.filter(t => t.artist === '周杰伦').concat(pool.filter(t => t.artist !== '周杰伦'));
         } else {
-            pool.sort(() => Math.random() - 0.5);
+            pool = shuffleWith(stream(`spotify.playlistMock|${title}`), pool);
         }
         setTracks(pool);
     };
@@ -72,16 +74,14 @@ export const PlaylistPage: React.FC = () => {
         if (id && /^\d+$/.test(id)) {
             const fetchItunesData = async () => {
                 try {
-                    // 先查离线缓存（albumTracks.json），miss 才走 iTunes API
-                    const { loadAlbumTracks } = await import('../data/loader');
-                    const offlineMap = await loadAlbumTracks().catch(() => null);
-                    const cached = offlineMap?.[id];
+                    // 先查离线缓存（DeviceServer albumTracks），miss 才走 iTunes API
+                    const cached = await loadAlbumTrackEntry(id).catch(() => null);
                     if (cached) {
                         console.log(`[Spotify] PlaylistPage: offline hit for album ${id} "${cached.albumInfo.title}" (${cached.tracks.length} tracks)`);
                         setPlaylist(cached.playlist as any);
                         setTracks(cached.tracks);
                         const colors = ['from-purple-800', 'from-blue-800', 'from-red-800', 'from-orange-800', 'from-emerald-800', 'from-yellow-800'];
-                        setBgColor(colors[Math.floor(Math.random() * colors.length)]);
+                        setBgColor(pick(stream(`spotify.playlistBg|${id}`), colors));
                         return;
                     }
 
@@ -145,7 +145,7 @@ export const PlaylistPage: React.FC = () => {
 
                         // 随机背景
                         const colors = ['from-purple-800', 'from-blue-800', 'from-red-800', 'from-orange-800', 'from-emerald-800', 'from-yellow-800'];
-                        setBgColor(colors[Math.floor(Math.random() * colors.length)]);
+                        setBgColor(pick(stream(`spotify.playlistBg|${id}`), colors));
                         return;
                     }
                 } catch (e) {
@@ -178,7 +178,7 @@ export const PlaylistPage: React.FC = () => {
                     const resolved = ids.map(tid => sources.find(t => t.id === tid)).filter(Boolean) as SpotifyTrack[];
                     setTracks(resolved);
                     const colors = ['from-purple-800', 'from-blue-800', 'from-red-800', 'from-orange-800', 'from-emerald-800', 'from-yellow-800'];
-                    setBgColor(colors[Math.floor(Math.random() * colors.length)]);
+                    setBgColor(pick(stream(`spotify.playlistBg|${id}`), colors));
                     return;
                 }
             }
@@ -211,7 +211,7 @@ export const PlaylistPage: React.FC = () => {
                 setPlaylist(found);
                 // 简单的随机背景色模拟
                 const colors = ['from-purple-800', 'from-blue-800', 'from-red-800', 'from-orange-800', 'from-emerald-800', 'from-yellow-800'];
-                setBgColor(colors[Math.floor(Math.random() * colors.length)]);
+                setBgColor(pick(stream(`spotify.playlistBg|${id}`), colors));
 
                 // 优先使用预生成的离线数据
                 const seededTracks = id ? playlistTracksMap?.[id] : undefined;
@@ -453,10 +453,7 @@ export const PlaylistPage: React.FC = () => {
                                             </div>
                                         </div>
                                         <button
-                                            {...bindTap('playlist.trackMenu.open', {
-                                                params: { id: id ?? '', trackId: track.id },
-                                                stopPropagation: true,
-                                            })}
+                                            {...bindNav(routes.playlist, { params: { id: id ?? '' }, search: { sheet: 'track_menu', trackId: track.id }, stopPropagation: true })}
                                             className="p-3 hover:bg-white/10 rounded-full flex-shrink-0 text-gray-400"
                                         >
                                             <IcMoreVertical size={20} />
@@ -500,9 +497,9 @@ export const PlaylistPage: React.FC = () => {
                       },
                     ) : undefined}
                     hideFromPlaylistProps={!isCustomPlaylist ? { onClick: () => back() } : undefined}
-                    addToPlaylistProps={bindTap('playlist.addPlaylist.open', { params: { trackId: selectedTrack.id, id: id || '' }, stopPropagation: true })}
+                    addToPlaylistProps={bindNav(routes.playlist, { params: { id: id || '' }, search: { sheet: 'add_playlist', trackId: selectedTrack.id }, replace: true, stopPropagation: true })}
                     addToPlaylistLabel={isCustomPlaylist ? s.track_menu_add_to_other_playlists : undefined}
-                    createJamProps={bindTap('tab.premium')}
+                    createJamProps={bindNav(routes.premium, { replace: true })}
                     addToQueueProps={bindTap(
                       { kind: 'action', id: 'track.queue.add' },
                       {
@@ -514,8 +511,8 @@ export const PlaylistPage: React.FC = () => {
                         },
                       },
                     )}
-                    goToAlbumProps={bindTap('playlist.open', { params: { id: selectedTrack.id } })}
-                    goToArtistProps={bindTap('artist.open', { params: { name: selectedTrack.artist } })}
+                    goToAlbumProps={bindNav(routes.playlist, { params: { id: selectedTrack.id } })}
+                    goToArtistProps={bindNav(routes.artist, { params: { name: selectedTrack.artist } })}
                 />
             )}
             {selectedTrack && (

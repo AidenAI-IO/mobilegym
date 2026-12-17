@@ -33,19 +33,41 @@ export interface TimeConfig {
     speed?: number;
 }
 
-// Initialize from SIMULATOR_CONFIG at module load time so that eager-loaded app
-// stores (import.meta.glob({ eager })) see the correct time from the start.
-// initTimeService() called later in index.tsx is idempotent (same values + broadcast).
-const _cfgSpeed = SIMULATOR_CONFIG.time.speed ?? 1;
-const _cfgParsedTime = parseTime(SIMULATOR_CONFIG.time.simulatedTime);
-const _cfgIsSimulated = (SIMULATOR_CONFIG.time.mode ?? 'real') === 'simulated' && _cfgParsedTime !== undefined;
+function isValidSpeed(speed: number | undefined): speed is number {
+    return speed !== undefined && Number.isFinite(speed) && speed > 0;
+}
 
-let timeConfig: TimeConfig = {
-    mode: SIMULATOR_CONFIG.time.mode ?? 'real',
-    simulatedTime: SIMULATOR_CONFIG.time.simulatedTime,
-    flowing: SIMULATOR_CONFIG.time.flowing ?? true,
-    speed: _cfgSpeed,
-};
+/**
+ * The time configuration the page boots with: SIMULATOR_CONFIG.time, unless the
+ * page URL carries `?simTime=<epoch ms | "2026-10-30 21:31:02">` (and optionally
+ * `simTimeFlowing=0`). bench_env sets these so every episode starts at a chosen
+ * simulated time, before any store or data timestamp reads the clock.
+ */
+export function getBootTimeConfig(): TimeConfig {
+    const base: TimeConfig = {
+        mode: SIMULATOR_CONFIG.time.mode ?? 'real',
+        simulatedTime: SIMULATOR_CONFIG.time.simulatedTime,
+        flowing: SIMULATOR_CONFIG.time.flowing ?? true,
+        speed: isValidSpeed(SIMULATOR_CONFIG.time.speed) ? SIMULATOR_CONFIG.time.speed : 1,
+    };
+    if (typeof window === 'undefined') return base;
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('simTime');
+    if (!raw) return base;
+    const simulatedTime = /^\d+$/.test(raw) ? Number(raw) : raw;
+    if (parseTime(simulatedTime) === undefined) return base;
+    return { ...base, mode: 'simulated', simulatedTime, flowing: params.get('simTimeFlowing') !== '0' };
+}
+
+// Initialize at module load time so that eager-loaded app stores
+// (import.meta.glob({ eager })) see the correct time from the start.
+// initTimeService() called later in index.tsx is idempotent (same values + broadcast).
+const _bootCfg = getBootTimeConfig();
+const _cfgSpeed = _bootCfg.speed ?? 1;
+const _cfgParsedTime = parseTime(_bootCfg.simulatedTime);
+const _cfgIsSimulated = _bootCfg.mode === 'simulated' && _cfgParsedTime !== undefined;
+
+let timeConfig: TimeConfig = { ..._bootCfg, flowing: _bootCfg.flowing ?? true, speed: _cfgSpeed };
 
 let parsedSimulatedTime: number | undefined = _cfgParsedTime;
 
@@ -84,10 +106,11 @@ function resetTimeTickScheduler(): void {
 
     timeTickTimer = window.setTimeout(() => {
         timeTickTimer = null;
-        if (!(timeConfig.mode === 'simulated' && timeConfig.flowing === false)) {
+        const current = now();
+        if (current >= next && !(timeConfig.mode === 'simulated' && timeConfig.flowing === false)) {
             BroadcastBus.sendBroadcast({
                 action: ACTION_TIME_TICK,
-                extras: { now: now() },
+                extras: { now: current },
             });
         }
         resetTimeTickScheduler();
@@ -118,7 +141,9 @@ function emitTimeSetBroadcast() {
  */
 function parseTime(time: string | number | undefined): number | undefined {
     if (time === undefined) return undefined;
-    if (typeof time === 'number') return time;
+    if (typeof time === 'number') {
+        return Number.isFinite(time) && Math.abs(time) <= 8_640_000_000_000_000 ? time : undefined;
+    }
 
     // Replace space with T for ISO format compatibility
     const isoString = time.includes('T') ? time : time.replace(' ', 'T');
@@ -137,7 +162,7 @@ function parseTime(time: string | number | undefined): number | undefined {
  */
 export function initTimeService(config: TimeConfig): void {
     timeConfig = { flowing: true, ...config };
-    speedMultiplier = config.speed ?? 1;
+    speedMultiplier = isValidSpeed(config.speed) ? config.speed : 1;
     parsedSimulatedTime = parseTime(config.simulatedTime);
     if (config.mode === 'simulated' && parsedSimulatedTime !== undefined) {
         realAnchorTime = Date.now();
@@ -222,8 +247,8 @@ export function setFlowing(flowing: boolean): void {
  * Re-anchors the current time so there's no jump when changing speed.
  */
 export function setSpeed(speed: number): void {
-    if (speed <= 0) {
-        console.error(`[TimeService] Invalid speed: ${speed}, must be > 0`);
+    if (!isValidSpeed(speed)) {
+        console.error(`[TimeService] Invalid speed: ${speed}, expected a finite positive number`);
         return;
     }
     if (speed === speedMultiplier) return;
@@ -467,5 +492,6 @@ if (typeof window !== 'undefined') {
         setSpeed,
         getSpeed,
         getConfig: getTimeConfig,
+        getBootTime,
     };
 }

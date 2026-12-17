@@ -6,9 +6,11 @@ import {
 } from '../res/icons';
 import { useBilibiliStore } from '../state';
 import { useBilibiliGestures } from '../hooks/useBilibiliGestures';
-import { useVideos } from '../hooks/useData';
+import { useVideosByIds } from '../hooks/useData';
+import { LoadErrorView } from '../components/LoadErrorView';
 import { BilibiliDanmakuIcon } from '../res/icons';
 import type { BilibiliVideo } from '../types';
+import { routes } from '../routes';
 
 const Lock: React.FC<{ size?: number; className?: string }> = ({ size = 14, className }) => (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -127,16 +129,16 @@ const VideoListItem: React.FC<{
 type FavTab = 'folders' | 'all' | 'video' | 'article';
 
 export const FavoritesPage: React.FC = () => {
-    const { bindBack, bindTap } = useBilibiliGestures();
+    const { bindBack, bindNav } = useBilibiliGestures();
     const [searchParams] = useSearchParams();
     const user = useBilibiliStore(s => s.user);
-    const VIDEO_DATA = useVideos();
 
     const activeTab = (searchParams.get('tab') as FavTab) || 'folders';
 
     const allVideoIds = new Set<string>();
     user.favoritesFolders?.forEach(f => f.videoIds?.forEach(id => allVideoIds.add(id)));
-    const allFavVideos = VIDEO_DATA.filter(v => allVideoIds.has(v.id));
+    // 收藏过的视频，按视频库顺序（与过去过滤全量列表的结果一致）
+    const { videos: allFavVideos, error: favError, retry: retryFavVideos } = useVideosByIds([...allVideoIds], 'catalog');
 
     const SUB_TABS: { key: FavTab; label: string }[] = [
         { key: 'folders', label: '收藏夹' },
@@ -173,7 +175,7 @@ export const FavoritesPage: React.FC = () => {
                                             ? 'bg-app-primary/10 text-app-primary'
                                             : 'text-app-text-muted'
                                     }`}
-                                    {...(isActive ? {} : bindTap('favorites.tab.switch', { params: { tab: tab.key } }))}
+                                    {...(isActive ? {} : bindNav(routes.favorites, { search: { tab: tab.key }, replace: true }))}
                                 >
                                     {tab.label}
                                 </div>
@@ -190,14 +192,15 @@ export const FavoritesPage: React.FC = () => {
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto no-scrollbar" data-scroll-container="main" data-scroll-direction="vertical">
+                {Boolean(favError) && <LoadErrorView compact onRetry={retryFavVideos} />}
                 {activeTab === 'folders' && (
                     <div className="px-4 pt-4">
                         {user.favoritesFolders?.map(folder => (
                             <FolderCard
                                 key={folder.id}
                                 folder={folder}
-                                videos={VIDEO_DATA}
-                                onTap={bindTap('favFolderDetail.open', { params: { folderId: folder.id } })}
+                                videos={allFavVideos}
+                                onTap={bindNav(routes.favoritesFolder, { params: { folderId: folder.id } })}
                             />
                         ))}
                     </div>
@@ -210,7 +213,7 @@ export const FavoritesPage: React.FC = () => {
                                 <VideoListItem
                                     key={video.id}
                                     video={video}
-                                    onTap={bindTap('video.open', { params: { bvid: video.id } })}
+                                    onTap={bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
                                 />
                             ))
                         ) : (

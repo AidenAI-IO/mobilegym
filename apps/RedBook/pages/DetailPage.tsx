@@ -2,22 +2,24 @@ import { useRedBookStrings } from '../hooks/useRedBookStrings';
 import React, { useMemo, useState, useRef } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { useRedBookStore } from '../state';
-import { useRedBookView } from '../data/view';
+import { useRedBookAuthor, useRedBookNote } from '../data/view';
 import { useShallow } from 'zustand/react/shallow';
 import { REDBOOK_CONFIG } from '../data';
 import { IcNavBack, IcShare, IcMore, IcMessageCircle, IcStar, IcHeart, IcSend, IcQuote, IcFrown, IcReply, IcAt, IcSmile, IcImage, IcFilter, IcCheck } from '../res/icons';
 const ChevronLeft = IcNavBack, Share2 = IcShare, MoreHorizontal = IcMore, MessageCircle = IcMessageCircle, Star = IcStar, Heart = IcHeart, Send = IcSend, Quote = IcQuote, Frown = IcFrown, Reply = IcReply, AtSign = IcAt, Smile = IcSmile, ImageIcon = IcImage, ListFilter = IcFilter, Check = IcCheck;
 import { ShareModal } from '../components/ShareModal';
+import { QueryErrorState } from '../components/QueryErrorState';
 import { formatPostTime, formatCommentTime } from '../utils/dateUtils';
 import { useRedBookGestures } from '../hooks/useRedBookGestures';
 import { UserPagePreview } from './UserPage';
+import { routes } from '../routes';
 export const DetailPage: React.FC = () => {
   const s = useRedBookStrings();
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const isShareOpen = searchParams.get('modal') === 'share';
-  const { bindTap, bindBack, back, go } = useRedBookGestures();
+  const { bindTap, bindBack, back, nav, bindNav } = useRedBookGestures();
   const { user, toggleLike, toggleCollect, followUser, addComment, toggleCommentLike, addToHistory } = useRedBookStore(useShallow(s => ({
     user: s.user,
     toggleLike: s.toggleLike,
@@ -27,13 +29,9 @@ export const DetailPage: React.FC = () => {
     toggleCommentLike: s.toggleCommentLike,
     addToHistory: s.addToHistory,
   })));
-  const view = useRedBookView();
-
-  const note = useMemo(() => (id ? view.notesById[id] : undefined), [view.notesById, id]);
-  const author = useMemo(() => {
-      if (!note) return null;
-      return note.authorId === user.id ? user : view.usersById[note.authorId];
-  }, [view.usersById, note, user]);
+  const { note, loading: noteLoading, error: noteError, retry: retryNote } = useRedBookNote(id);
+  const noteAuthor = useRedBookAuthor(note?.authorId ?? '');
+  const author = note ? (note.authorId === user.id ? user : noteAuthor) : null;
 
   const isFollowingAuthor = !!author && (user.followingIds || []).includes(author.id);
   const cameFromAuthorPage = !!(location.state as any)?.fromAuthorId && (location.state as any).fromAuthorId === author?.id;
@@ -42,11 +40,13 @@ export const DetailPage: React.FC = () => {
   const likedCommentIds = (note && user.likedCommentsByNote?.[note.id]) || [];
   const isCommentLiked = (commentId: string) => likedCommentIds.includes(commentId);
 
+  // Keyed by id: the note object is re-fetched after every write, including this one.
+  const noteId = note?.id;
   React.useEffect(() => {
-    if (note) {
-      addToHistory(note.id);
+    if (noteId) {
+      addToHistory(noteId);
     }
-  }, [note, addToHistory]);
+  }, [noteId, addToHistory]);
 
   // Optimization: Preload surrounding notes or important assets
   React.useEffect(() => {
@@ -96,7 +96,8 @@ export const DetailPage: React.FC = () => {
   const [replyToCommentId, setReplyToCommentId] = useState<string | undefined>(undefined);
   const [replyToUsername, setReplyToUsername] = useState<string | undefined>(undefined);
   const [sortOrder, setSortOrder] = useState<'default' | 'latest' | 'hot'>('default');
-  const [showSortMenu, setShowSortMenu] = useState(false);
+  // The comment sort menu lives in the URL (?modal=commentSort): system back closes it.
+  const showSortMenu = searchParams.get('modal') === 'commentSort';
   const inputRef = useRef<HTMLInputElement>(null);
 
   const swiperPointerState = useRef<{ startX: number; currentX: number; pointerId: number } | null>(null);
@@ -162,9 +163,15 @@ export const DetailPage: React.FC = () => {
         setIsDragging(false);
         setIsAnimatingOut(true);
         setDragOffsetX(screenW);
-        // 等动画完成后导航，不重置状态（组件会随路由卸载）
+        // 等动画完成后导航。笔记页留在返回栈里（ActivityRouteHost），返回时要回到原位：
+        // 复位和跳转放在同一个 transition 里（路由自己就用 startTransition），
+        // 一起提交，页面先被隐藏，看不到回弹。
         setTimeout(() => {
-          go('user.open', { userId: author.id });
+          React.startTransition(() => {
+            nav.push(routes.user, { userId: author.id });
+            setIsAnimatingOut(false);
+            setDragOffsetX(0);
+          });
         }, 250);
       } else {
         // 回弹
@@ -223,6 +230,25 @@ export const DetailPage: React.FC = () => {
   };
 
   if (!note) {
+    if (noteError) {
+      return (
+        <div className="h-full w-full flex flex-col bg-app-surface">
+          <div className="flex-shrink-0 pt-12 px-4 pb-4 flex items-center border-b border-gray-100">
+            <div
+              className="w-10 h-10 rounded-full flex items-center justify-center active:scale-90 transition-all bg-transparent"
+              {...bindBack()}
+            >
+              <ChevronLeft size={28} className="text-gray-900" />
+            </div>
+          </div>
+          <div className="flex-1 flex items-center justify-center">
+            <QueryErrorState onRetry={retryNote} />
+          </div>
+        </div>
+      );
+    }
+    // Still loading: blank, not "not found".
+    if (noteLoading) return <div className="h-full w-full bg-app-surface" />;
     return <div className="h-full w-full flex items-center justify-center">{s.note_not_found}</div>;
   }
   const hasMedia = !!note.video || !!(note.images && note.images.length > 0);
@@ -296,7 +322,7 @@ export const DetailPage: React.FC = () => {
                     <>
                        <div
                            className="w-10 h-10 rounded-full overflow-hidden border border-gray-100 cursor-pointer"
-                           {...bindTap('user.open', { params: { userId: author.id } })}
+                           {...bindNav(routes.user, { params: { userId: author.id } })}
                        >
                            <img src={author.avatar} className="w-full h-full object-cover" />
                        </div>
@@ -324,7 +350,7 @@ export const DetailPage: React.FC = () => {
             )}
             <div
                 className="w-8 h-8 rounded-full flex items-center justify-center active:scale-90 transition-all bg-transparent cursor-pointer"
-                {...bindTap('note.share.open', { params: { id: id || '' } })}
+                {...bindNav(routes.note, { params: { id: id || '' }, search: { modal: 'share' } })}
             >
                 <Reply size={28} className="text-gray-900 transform -scale-x-100" />
             </div>
@@ -449,10 +475,9 @@ export const DetailPage: React.FC = () => {
                         <div className="text-[13px] text-gray-900 font-bold">{s.total_prefix} {note.comments} {s.comments_suffix}</div>
                         <div
                           className="relative"
-                          {...bindTap(
-                            { kind: 'action', id: 'note.comment.sortMenu.toggle' },
-                            { params: { to: !showSortMenu }, stopPropagation: true, onTrigger: () => setShowSortMenu(!showSortMenu) },
-                          )}
+                          {...(showSortMenu
+                            ? bindBack({ stopPropagation: true })
+                            : bindNav(routes.note, { params: { id: id || '' }, search: { modal: 'commentSort' }, state: location.state, stopPropagation: true }))}
                         >
                             <ListFilter size={16} className="text-gray-400 cursor-pointer" />
 
@@ -468,10 +493,10 @@ export const DetailPage: React.FC = () => {
                                             key={option.value}
                                             className={`px-4 py-2.5 text-[14px] flex items-center justify-between cursor-pointer active:bg-gray-50 ${sortOrder === option.value ? 'text-app-text font-medium' : 'text-[#666]'}`}
                                             {...(option.value === 'default'
-                                              ? bindTap({ kind: 'action', id: 'note.comment.sort.select.default' }, { stopPropagation: true, onTrigger: () => { setSortOrder('default'); setShowSortMenu(false); } })
+                                              ? bindTap({ kind: 'action', id: 'note.comment.sort.select.default' }, { stopPropagation: true, onTrigger: () => { setSortOrder('default'); back(); } })
                                               : option.value === 'latest'
-                                                ? bindTap({ kind: 'action', id: 'note.comment.sort.select.latest' }, { stopPropagation: true, onTrigger: () => { setSortOrder('latest'); setShowSortMenu(false); } })
-                                                : bindTap({ kind: 'action', id: 'note.comment.sort.select.hot' }, { stopPropagation: true, onTrigger: () => { setSortOrder('hot'); setShowSortMenu(false); } }))}
+                                                ? bindTap({ kind: 'action', id: 'note.comment.sort.select.latest' }, { stopPropagation: true, onTrigger: () => { setSortOrder('latest'); back(); } })
+                                                : bindTap({ kind: 'action', id: 'note.comment.sort.select.hot' }, { stopPropagation: true, onTrigger: () => { setSortOrder('hot'); back(); } }))}
                                         >
                                             <span>{option.label}</span>
                                             {sortOrder === option.value && <Check size={14} className="text-app-primary" />}
@@ -484,7 +509,7 @@ export const DetailPage: React.FC = () => {
                 </div>
 
                 {/* Backdrop for closing menu */}
-                {showSortMenu && <div className="fixed inset-0 z-0" onClick={() => setShowSortMenu(false)} />}
+                {showSortMenu && <div className="fixed inset-0 z-0" {...bindBack()} />}
 
                 {/* Inline Comment Input Trigger */}
                 <div className="flex items-center gap-3 mb-6">
@@ -545,7 +570,7 @@ export const DetailPage: React.FC = () => {
                             <div className="flex gap-3">
                                 <div
                                     className="w-8 h-8 rounded-full bg-gray-200 flex-shrink-0 overflow-hidden cursor-pointer"
-                                    {...(root.userId ? bindTap('user.open', { params: { userId: root.userId, name: root.username, avatar: root.avatar || '' } }) : {})}
+                                    {...(root.userId ? bindNav(routes.user, { params: { userId: root.userId }, search: { name: root.username, avatar: root.avatar || '' } }) : {})}
                                 >
                                     {root.avatar ? (
                                         <img src={root.avatar} className="w-full h-full object-cover" loading="eager" />
@@ -597,7 +622,7 @@ export const DetailPage: React.FC = () => {
                                         <div key={reply.id} className="flex gap-2">
                                             <div
                                                 className="w-6 h-6 rounded-full bg-gray-200 flex-shrink-0 overflow-hidden cursor-pointer"
-                                                {...(reply.userId ? bindTap('user.open', { params: { userId: reply.userId, name: reply.username, avatar: reply.avatar || '' } }) : {})}
+                                                {...(reply.userId ? bindNav(routes.user, { params: { userId: reply.userId }, search: { name: reply.username, avatar: reply.avatar || '' } }) : {})}
                                             >
                                                 {reply.avatar ? (
                                                     <img src={reply.avatar} className="w-full h-full object-cover" />

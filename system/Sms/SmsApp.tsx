@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect } from 'react';
+import React, { useCallback, useContext, useEffect, useRef } from 'react';
 import { dimensToCssVars, themeToCssVars } from '../../os/utils/themeToCssVars';
 import { applySkinToThemeColors } from '../../os/SkinService';
 import { useDarkMode } from '../../os/hooks/useDarkMode';
@@ -9,15 +9,16 @@ import { dimens } from './res/dimens';
 import { anim } from './res/anim';
 import {
     MemoryRouter,
-    Routes,
     Route,
     useLocation,
     useNavigate,
     UNSAFE_NavigationContext,
 } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { useAppNavigationHandler } from '../../os/hooks/useAppNavigationHandler';
 import { AppNavigatorRegistry } from '../../os/AppNavigatorRegistry';
 import { useActivityContext } from '../../os/ActivityContext';
+import { TaskManager } from '../../os/TaskManager';
 import { ConversationListPage } from './components/ConversationListPage';
 import { NewMessagePage } from './components/NewMessagePage';
 import { ConversationDetailPage } from './components/ConversationDetailPage';
@@ -27,37 +28,51 @@ import { AdvancedSettingsPage } from './components/AdvancedSettingsPage';
 import { FiveGMessagePage } from './components/FiveGMessagePage';
 import { SettingsPlaceholderPage } from './components/SettingsPlaceholderPage';
 import { useSmsStore } from './state';
-import { useAppNavigate } from './navigation';
+import { useNav } from '../../os/navigation';
 
 /** Handles back navigation and route observation for the OS */
 const SmsNavigationHandler: React.FC = () => {
     const location = useLocation();
     const navigate = useNavigate();
     const { navigator } = useContext(UNSAFE_NavigationContext);
-    const { activityId } = useActivityContext();
-    const { back } = useAppNavigate();
+    const { taskId, activityId } = useActivityContext();
+    const nav = useNav(); const back = nav.back;
     const mem = navigator as { index?: number; entries?: unknown[] };
 
     const handleBackPress = useCallback((): boolean => {
-        if (location.pathname === '/') return false;
+        // The list is the root: back leaves the app there, unless it closes the list's long-press menu first.
+        if (location.pathname === '/' && !location.search) return false;
         if ((mem.index ?? 0) <= 0) return false;
         back();
         return true;
-    }, [back, location.pathname, mem]);
+    }, [back, location.pathname, location.search, mem]);
 
-    // Activity-level navigator 注册：用于 OS 在 foreign-task push 时（如 12306 调用 ACTION_VIEW + scheme=sms
-    // 把 SMS Activity 推到 12306 task 上）通过 navigateToActivity 把内部路由切到 /new 等目标 route。
-    // 不注册的话，OS 的 waitForNavigator 会等到 5 秒超时再放弃。
-    // 默认 replace=true 兼容 OS 内部"重置到根"的旧调用，但尊重显式 { replace: false } 让 singleTask 等场景能 push。
+    const backRef = useRef(handleBackPress);
+    backRef.current = handleBackPress;
+
+    // Activity-level navigator registration for the task's root activity (foreign-task and stacked
+    // activities are registered by useAppNavigationHandler). Keeps OS returnToLauncherTask/goHomeFallback
+    // able to reset the root router to '/'.
     useEffect(() => {
-        const navFn = (path: string, opts?: { replace?: boolean }) => {
-            navigate(path, { replace: opts?.replace ?? true });
+        if (!activityId) return;
+        const state = TaskManager.getState();
+        const task = taskId ? state.tasks.find(t => t.taskId === taskId) : null;
+        const isInForeignTask = task != null && task.rootAppId !== 'sms';
+        const isTaskRoot = task == null || task.stack[0]?.activityId === activityId;
+        if (isInForeignTask || !isTaskRoot) return;
+
+        const activityNav = {
+            navigate: (path: string, opts?: { replace?: boolean }) => {
+                const normalized = path.startsWith('/') ? path : `/${path}`;
+                navigate(normalized, { replace: opts?.replace ?? true });
+            },
+            back: () => backRef.current(),
         };
-        AppNavigatorRegistry.registerActivity(activityId, { navigate: navFn, back: handleBackPress }, 'sms');
+        AppNavigatorRegistry.registerActivity(activityId, activityNav, 'sms');
         return () => {
-            AppNavigatorRegistry.unregisterActivity(activityId);
+            AppNavigatorRegistry.unregisterActivity(activityId, activityNav);
         };
-    }, [activityId, handleBackPress, navigate]);
+    }, [activityId, navigate, taskId]);
 
     useAppNavigationHandler('sms', {
         onBack: handleBackPress,
@@ -106,7 +121,8 @@ const SmsApp: React.FC = () => {
             <MemoryRouter>
                 <SmsNavigationHandler />
                 <div className="h-full w-full bg-app-bg">
-                    <Routes>
+                    {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+                    <ActivityRouteHost>
                         <Route path="/" element={<ConversationListPage />} />
                         <Route path="/new" element={<NewMessagePage />} />
                         <Route path="/conversation/:conversationId" element={<ConversationDetailPage />} />
@@ -115,7 +131,7 @@ const SmsApp: React.FC = () => {
                         <Route path="/settings/advanced" element={<AdvancedSettingsPage />} />
                         <Route path="/settings/5g-message" element={<FiveGMessagePage />} />
                         <Route path="/settings/*" element={<SettingsPlaceholderPage />} />
-                    </Routes>
+                    </ActivityRouteHost>
                 </div>
             </MemoryRouter>
         </div>

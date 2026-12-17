@@ -2,15 +2,17 @@ import React, { useMemo } from 'react';
 import locatedIcon from '../assets/drawables/ic_manager_item_located.svg';
 import { setSelectedCityId } from '../utils/weatherStore';
 import { useWeatherStore } from '../state';
+import { useWeatherEntries } from '../data/loader';
 import { colors } from '../res/colors';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
 import { useAppStrings } from '@/os/useAppStrings';
 import { useWeatherGestures } from '../hooks/useWeatherGestures';
-import type { TempUnit } from '../types';
+import type { TempUnit, WeatherBundle } from '../types';
 import { convertTemp } from '../utils/unitConversion';
 import { getLocalizedWeatherText } from '../utils/localizedText';
 import { getLocalizedLocationName, getLocalizedWeatherCityName } from '../utils/cityNames';
+import { routes } from '../routes';
 
 type Box = { left: number; top: number; width: number; height: number };
 
@@ -135,7 +137,7 @@ function getCardVariant(weatherText: string): 'rainy' | 'cloudy' | 'default' {
   return 'default';
 }
 
-function previewFromBundle(name: string, bundle: any | undefined, tempUnit: TempUnit, s: typeof strings): CityPreview {
+function previewFromBundle(name: string, bundle: WeatherBundle | undefined, tempUnit: TempUnit, s: typeof strings): CityPreview {
   const now = bundle?.now;
   const day0 = Array.isArray(bundle?.daily) ? bundle.daily[0] : undefined;
   const temp = typeof now?.temp === 'string' && now.temp.length > 0 ? `${convertTemp(now.temp, tempUnit)}\u00B0` : '--\u00B0';
@@ -147,9 +149,10 @@ function previewFromBundle(name: string, bundle: any | undefined, tempUnit: Temp
 }
 
 const WeatherCityManagerPage: React.FC = () => {
-  const { bindTap, bindBack } = useWeatherGestures();
+  const { bindNav, bindBack, bindTap } = useWeatherGestures();
   const s = useAppStrings(strings, stringsEn);
   const weatherState = useWeatherStore();
+  const { data: resolvedEntries, loading: entriesLoading, error: entriesError, retry: retryEntries } = useWeatherEntries();
   const tempUnit = weatherState.settings.tempUnit;
 
   const setWeatherState = (updater: (prev: typeof weatherState) => typeof weatherState) => {
@@ -158,14 +161,20 @@ const WeatherCityManagerPage: React.FC = () => {
 
   const cards = useMemo(() => {
     const locatedEntry = weatherState.bundlesByCityId.located;
-    const locatedName = getLocalizedLocationName(locatedEntry?.locationName, s);
-    const locatedPreview = previewFromBundle(locatedName, locatedEntry?.bundle, tempUnit, s);
+    const locatedName = getLocalizedLocationName(
+      locatedEntry && (locatedEntry.locationName ?? resolvedEntries?.located?.locationName),
+      s,
+    );
+    const locatedBundle = locatedEntry
+      ? (resolvedEntries?.located?.bundle ?? locatedEntry.bundle)
+      : undefined;
+    const locatedPreview = previewFromBundle(locatedName, locatedBundle, tempUnit, s);
 
     const added = weatherState.savedCities.map((city) => {
-      const entry = weatherState.bundlesByCityId[city.id];
+      const bundle = resolvedEntries?.[city.id]?.bundle ?? weatherState.bundlesByCityId[city.id]?.bundle;
       return {
         cityId: city.id,
-        preview: previewFromBundle(getLocalizedWeatherCityName(city, s), entry?.bundle, tempUnit, s),
+        preview: previewFromBundle(getLocalizedWeatherCityName(city, s), bundle, tempUnit, s),
       };
     });
 
@@ -173,7 +182,7 @@ const WeatherCityManagerPage: React.FC = () => {
       located: { cityId: 'located', preview: locatedPreview },
       added,
     };
-  }, [s, tempUnit, weatherState.bundlesByCityId, weatherState.savedCities]);
+  }, [s, tempUnit, resolvedEntries, weatherState.bundlesByCityId, weatherState.savedCities]);
 
   return (
     <div className="w-full h-full relative bg-white overflow-hidden" data-status-bar-foreground="dark">
@@ -204,7 +213,7 @@ const WeatherCityManagerPage: React.FC = () => {
       <button
         type="button"
         id="search_bar"
-        {...bindTap<HTMLButtonElement>('city.search.open')}
+        {...bindNav(routes.citiesSearch)}
         style={abs({ left: 0, top: 150.3, width: 360, height: 54.7 })}
         className="z-10 bg-transparent border-0 p-0 m-0"
         aria-label={s.city_manager_search_placeholder}
@@ -288,6 +297,19 @@ const WeatherCityManagerPage: React.FC = () => {
           );
         })}
       </div>
+
+      {Boolean(entriesError) && !entriesLoading && !resolvedEntries && (
+        <div className="absolute inset-x-4 bottom-6 z-30 flex items-center justify-between rounded-2xl bg-[#1a2238]/95 px-4 py-3 text-white shadow-lg">
+          <span className="text-sm text-white/85">{s.load_failed}</span>
+          <button
+            type="button"
+            {...bindTap<HTMLButtonElement>({ kind: 'action', id: 'weather.cityManager.retry' }, { onTrigger: retryEntries })}
+            className="rounded-full bg-white/20 px-4 py-1.5 text-sm font-medium text-white active:bg-white/30"
+          >
+            {s.retry}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

@@ -7,6 +7,7 @@ import { useRedditStore } from '../state';
 import * as TimeService from '../../../os/TimeService';
 import { formatChatListTime } from '../utils/chatTime';
 import { getUserAvatar } from '../utils/userIdentity';
+import { routes } from '../routes';
 
 const asset = (r: unknown) => { const s = String(r ?? '').trim(); return (!s || s.startsWith('http')) ? s : `/@app-assets/Reddit/${s}`; };
 
@@ -21,26 +22,19 @@ const pickAvatar = (usernameLike: string): string | undefined => getUserAvatar(u
 export const ChatPage: React.FC = () => {
   const chatThreads = useRedditStore((s) => s.chatThreads);
   const storeSeedChatThread = useRedditStore((s) => s.seedChatThread);
-  const { bindTap } = useRedditGestures();
+  const { bindNav, bindBack } = useRedditGestures();
   const location = useLocation();
 
   const searchParams = new URLSearchParams(location.search);
   const currentTab = (searchParams.get('tab') as ChatTabKey | null) ?? 'messages';
-  const [isMarkAllReadOpen, setIsMarkAllReadOpen] = React.useState(false);
-  const [isFilterChatsOpen, setIsFilterChatsOpen] = React.useState(false);
+  const activeSheet = searchParams.get('sheet');
+  const isMarkAllReadOpen = activeSheet === 'markAllRead';
+  const isFilterChatsOpen = activeSheet === 'filterChats';
   const [filters, setFilters] = React.useState<Record<ChatFilterKey, boolean>>({
     group: true,
     direct: true,
     modmail: true,
   });
-
-  const closeMarkAllRead = React.useCallback(() => {
-    setIsMarkAllReadOpen(false);
-  }, []);
-
-  const closeFilterChats = React.useCallback(() => {
-    setIsFilterChatsOpen(false);
-  }, []);
 
   const toggleFilter = React.useCallback((key: ChatFilterKey) => {
     setFilters(prev => ({ ...prev, [key]: !prev[key] }));
@@ -97,7 +91,7 @@ export const ChatPage: React.FC = () => {
             <button
               type="button"
               aria-label="Mark all as read"
-              onClick={() => {}}
+              {...bindNav(routes.chat, { search: { sheet: 'markAllRead' }, keep: ['tab'] })}
               className="w-9 h-9 rounded-full flex items-center justify-center active:bg-gray-100"
             >
               <img
@@ -114,7 +108,7 @@ export const ChatPage: React.FC = () => {
             <button
               type="button"
               aria-label="Chat settings"
-              onClick={() => {}}
+              {...bindNav(routes.chat, { search: { sheet: 'filterChats' }, keep: ['tab'] })}
               className="w-9 h-9 rounded-full flex items-center justify-center active:bg-gray-100"
             >
               <img
@@ -147,7 +141,7 @@ export const ChatPage: React.FC = () => {
               <div
                 key={t.key}
                 className="flex flex-col items-center cursor-pointer min-w-max"
-                {...bindTap('chat.tab.switch', { params: { tab: t.key } })}
+                {...bindNav(routes.chat, { search: { tab: t.key }, replace: true })}
               >
                 <span className={`pb-3 text-[15px] font-semibold ${active ? 'text-black' : 'text-gray-400'}`}>
                   {t.label}
@@ -167,7 +161,7 @@ export const ChatPage: React.FC = () => {
             type="button"
             aria-label="Close dialog"
             className="absolute inset-0 bg-black/50"
-            onClick={closeMarkAllRead}
+            {...bindBack<HTMLButtonElement>()}
           />
 
           {/* sheet */}
@@ -183,7 +177,7 @@ export const ChatPage: React.FC = () => {
               <button
                 type="button"
                 aria-label="Close"
-                onClick={closeMarkAllRead}
+                {...bindBack<HTMLButtonElement>()}
                 className="w-10 h-10 rounded-full flex items-center justify-center active:bg-gray-100 text-gray-700"
               >
                 <span className="text-2xl leading-none">×</span>
@@ -197,7 +191,7 @@ export const ChatPage: React.FC = () => {
             <div className="mt-5 space-y-3">
               <button
                 type="button"
-                onClick={closeMarkAllRead}
+                {...bindBack<HTMLButtonElement>()}
                 className="w-full h-12 rounded-full bg-[#0045AC] text-white font-bold shadow-sm active:opacity-95"
               >
                 Mark All as Read
@@ -205,7 +199,7 @@ export const ChatPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={closeMarkAllRead}
+                {...bindBack<HTMLButtonElement>()}
                 className="w-full h-12 rounded-full bg-gray-200 text-gray-800 font-bold active:opacity-95"
               >
                 Cancel
@@ -223,7 +217,7 @@ export const ChatPage: React.FC = () => {
             type="button"
             aria-label="Close filter"
             className="absolute inset-0 bg-black/50"
-            onClick={closeFilterChats}
+            {...bindBack<HTMLButtonElement>()}
           />
 
           {/* sheet */}
@@ -237,7 +231,7 @@ export const ChatPage: React.FC = () => {
               <button
                 type="button"
                 aria-label="Close"
-                onClick={closeFilterChats}
+                {...bindBack<HTMLButtonElement>()}
                 className="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center active:bg-gray-200 text-gray-700"
               >
                 <span className="text-2xl leading-none">×</span>
@@ -291,7 +285,7 @@ export const ChatPage: React.FC = () => {
             <div className="mt-6">
               <button
                 type="button"
-                onClick={closeFilterChats}
+                {...bindBack<HTMLButtonElement>()}
                 className="w-full h-12 rounded-full bg-[#0045AC] text-white font-bold shadow-sm active:opacity-95"
               >
                 Done
@@ -324,7 +318,7 @@ export const ChatPage: React.FC = () => {
             <div className="mt-3 text-[15px] text-app-text-muted">When you do, they&apos;ll show up here.</div>
             <button
               type="button"
-              {...bindTap('chat.tab.switch', { params: { tab: 'messages' } })}
+              {...bindNav(routes.chat, { search: { tab: 'messages' }, replace: true })}
               className="mt-6 h-11 px-8 rounded-full bg-[#0045AC] text-white font-bold shadow-sm active:opacity-95"
             >
               Go to Messages
@@ -340,7 +334,7 @@ export const ChatPage: React.FC = () => {
             <div className="mt-3 text-[15px] text-app-text-muted">When you do, they&apos;ll show up here.</div>
             <button
               type="button"
-              {...bindTap('chat.tab.switch', { params: { tab: 'messages' } })}
+              {...bindNav(routes.chat, { search: { tab: 'messages' }, replace: true })}
               className="mt-6 h-11 px-8 rounded-full bg-[#0045AC] text-white font-bold shadow-sm active:opacity-95"
             >
               Go to Messages
@@ -373,7 +367,7 @@ export const ChatPage: React.FC = () => {
               <button
                 key={c.username}
                 type="button"
-                {...bindTap('chat.thread.open', { params: { username: c.username } })}
+                {...bindNav(routes.chatByUsername, { params: { username: c.username } })}
                 className="w-full flex items-center justify-between px-4 py-3 border-b border-gray-100 active:bg-gray-50"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -411,7 +405,7 @@ export const ChatPage: React.FC = () => {
       {/* FAB */}
       <div className="absolute bottom-6 right-4">
          <button 
-           {...bindTap('chat.new.open')}
+           {...bindNav(routes.chatNew)}
            className="w-14 h-14 bg-[#0045AC] rounded-full flex items-center justify-center shadow-lg text-white"
          >
             <IcAddPost className="w-7 h-7" />

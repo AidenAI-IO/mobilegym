@@ -8,8 +8,11 @@ The `os/` directory is the simulated Android operating system that hosts every a
 
 ```
 os/
-├── OSContext.tsx                # Thin React Provider — exposes window.__SIM__ / __OS__
-├── SystemShell.tsx              # Launcher, status bar, recents, gesture surface, app container
+├── OSContext.tsx                # Thin React Provider — assigns window.__SIM__ / __OS__
+├── osActions.ts                 # OS actions: launch, finish, close, home, recents, intents, openApp
+├── osApi.ts                     # Builds window.__OS__
+├── sim/                         # Builds window.__SIM__ (simApi), reset (simResetCore), launcher summary
+├── SystemShell.tsx              # Launcher, chrome layers and activity containers (components/StatusBar, GestureBar, EdgeGestures, RecentsOverlay, ActivityHost)
 ├── TaskManager.ts               # Task and Activity stacks (volatile)
 ├── BackDispatcher.ts            # Priority-based back-key dispatch
 ├── IntentResolver.ts            # Intent matching, choosers, startActivityForResult
@@ -85,11 +88,11 @@ Key TaskManager actions:
 |---|---|
 | `LAUNCH_APP` | Create a new Task (or reactivate one) and push its root Activity. Tracks `launchedByTaskId` when the caller was not the launcher. |
 | `PUSH_ACTIVITY` | Push a new Activity onto the **current** Task's stack — used by `startActivity({ newTask: false })` and by the OS when `openApp` pushes onto an existing Task. |
-| `POP_ACTIVITY` | Pop the top Activity. If `stack.length > 1`, pops within the Task; if `1`, closes the Task and activates `launchedByTaskId` (caller-return). |
+| `POP_ACTIVITY` | Pop the top Activity. If `stack.length > 1`, pops within the Task; if `1`, removes the Task from `TaskManager` (note: `finishActivity()` checks `stack.length > 1` first and on a single-Activity Task activates `launchedByTaskId` or calls `goHome()` without destroying the Task). |
 | `MARK_EXTERNAL_ROUTE` | Set `wasExternallyRouted` so the back chain knows the Task didn't originate at the launcher. |
 | `consumeLaunchedBy` | One-shot clear of `launchedByTaskId` after a caller-return back. |
 
-The store is **volatile**: `createVolatileOsStore` keeps it in memory only, so refreshing the browser is a full reboot. Persistent data lives in `OsStateStore` and the providers, both of which use `createOsStore` (persisted to localStorage).
+The store is **volatile**: `createVolatileOsStore` keeps it in memory only, so refreshing the browser is a full reboot. Persistent OS stores (`createOsStore`, including `OsStateStore`, `ClipboardService`, launcher layout, theme, random seed, scenario overrides, and WMR variables), shared providers (`createProviderStore`), app state (`createDeviceAppStore`), and the virtual file system (`device/fs.ts`) all live in the page's device server session — the runtime does not persist state to `localStorage`.
 
 ### Lifecycle
 
@@ -106,7 +109,7 @@ priority (high → low):
   Keyboard         (700)
   IntentChooser    (900)        ← context-conditional, not always above 700
   MediaPicker      (600)
-  App back         (100)        ← app's own go() / back() handler
+  App back         (100)        ← app's own back handler (useAppNavigationHandler onBack)
   Activity back     (50)        ← OS pops one Activity if stack > 1
   finishTopActivity (25)
   os.returnToLauncherTask (12)  ← caller-return: reactivate launchedByTaskId, reset app to /
@@ -115,7 +118,7 @@ priority (high → low):
 
 Registration is via `BackDispatcher.register(id, handler, priority)`. Frame-level deduplication (`_backLock`) prevents an edge-swipe and a backdrop click from double-firing in the same frame.
 
-> 🚫 **Apps must not import `BackDispatcher` directly.** Use the URL/history stack instead — push search params for dialogs, call your app's `go()` for navigation. The hook `useAppNavigationHandler` (which every app uses for routing) registers an app-level back handler at priority `100` on your behalf.
+> 🚫 **Apps must not import `BackDispatcher` directly.** Use the URL/history stack instead — push search params for dialogs, and navigate via `bindNav` / `nav` from `os/navigation` (through your app's gesture hook). The hook `useAppNavigationHandler` (which every app uses for routing) registers an app-level back handler at priority `100` on your behalf.
 
 ### Returning vs. destroying
 
@@ -158,11 +161,11 @@ type OsState = {
 };
 ```
 
-This is persisted at the `os_state` localStorage key.
+This is persisted in the page's device server session under the `os_state` slot.
 
 **Managers** (`os/managers/*Manager.ts`) are write facades. `setPreference('brightness', 80)` flows through `DisplayManager` which clamps to the valid range and pushes a broadcast notification. Turning on airplane mode cascades wifi/bluetooth/cellular off via `ConnectivityManager`. The point of going through managers (rather than calling `setState` directly) is that the constraint logic is centralized.
 
-**Providers** (`os/providers/*Provider.ts`) hold **shared content data** — the things that an Android `ContentResolver` would query: contacts, SMS, media. Each provider is its own persisted store. Apps consume them via `ContentResolver.query / insert / update / delete` rather than reaching into the store directly. Providers are deliberately **not** part of the OS `services` snapshot — they're surfaced under `state.os.providers.*` in `__SIM__.getState()`.
+**Providers** (`os/providers/*Provider.ts`) hold **shared content data** — the things that an Android `ContentResolver` would query: contacts, SMS, media. Each provider uses `createProviderStore` (`os/providers/providerStore.ts`) and stores its data in the page's device server session (`provider_contacts`, `provider_sms`, `provider_media`), not `localStorage`. Apps consume them via `ContentResolver.query / insert / update / delete` rather than reaching into the store directly. Providers are deliberately **not** part of the OS `services` snapshot — they're surfaced under `state.os.providers.*` in `__SIM__.getState()`.
 
 ## OS-level services
 
@@ -181,7 +184,7 @@ Service singletons live at the top of `os/` (not in a subdirectory). They give a
 
 A non-exhaustive set is documented in detail in [`services/README.md`](services/README.md). The full `__OS__.<name>` surface lives in `os/types/globals.d.ts`.
 
-> ⚠️ Apps **must** use these services rather than calling browser APIs. ESLint currently rejects raw `Date.now()` and `new Date()` in `os/`, `apps/`, and `system/`; `navigator.geolocation`, `navigator.clipboard`, and absolute external `fetch` are platform rules that code review should enforce. Same-origin `fetch` is allowed; absolute external URLs go through `NetworkService` to dodge CORS and have their cookies survive resets.
+> ⚠️ Apps **must** use these services rather than calling browser APIs. ESLint rejects raw `Date.now()`, `new Date(...)`, `Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()`, and routed views inside plain scroll divs across `os/`, `apps/`, `system/`, and `device/` (with targeted exemptions in `os/TimeService.ts` and `device/{engine,main}.ts`); `navigator.geolocation`, `navigator.clipboard`, and absolute external `fetch` are platform rules enforced by code review. Same-origin `fetch` is allowed; absolute external URLs go through `NetworkService` to dodge CORS and have their cookies survive resets.
 
 ## Globals: what apps and the benchmark see
 
@@ -198,8 +201,7 @@ The OSContext Provider attaches these to `window` at startup:
 | `window.__SIM_FS__` | `os/FileSystemService.ts` | Virtual filesystem control |
 | `window.__SIM_MEDIA__` | `os/types/globals.d.ts` | Media-library control and picker simulation |
 | `window.__SIM_AI__` | `os/types/globals.d.ts` | Optional simulated AI service hooks |
-| `window.__STORAGE_ISOLATION__` | `os/storageIsolation.ts` | Current storage-isolation mode metadata |
-| `window.__getScrollMeta__` | `os/SystemShell.tsx` | Auto-detect scrollable containers and read their position/extent |
+| `window.__getScrollMeta__` | `os/scrollMeta.ts` (initialized by `os/SystemShell.tsx`) | Auto-detect scrollable containers and read their position/extent |
 
 These are **debug / orchestration** APIs, not part of the agent's observation. The agent sees screenshots; everything above is for you, the human operator (or the benchmark).
 
@@ -227,20 +229,24 @@ That's why adding an app needs no edits anywhere in `os/`. The conventions every
 ## Persistence model
 
 ```
-localStorage key                   Contents                              Persisted?
+Device server session (/__device)  Contents                              Persisted?
 ─────────────────────────────────  ─────────────────────────────────     ──────────
-os_state                           OsStateStore: settings/hardware/      yes
+os_state                           OsStateStore: settings/hardware/      yes (per tab session)
                                     permissions/preferences
-__os_scenario_overrides__          build + telephony overrides           yes
-                                    (kept separate so bench scenario
-                                     injects don't pollute os_state)
-<manifest.id>                      App's Zustand store (one key per      yes
-                                    installed app; no suffix)
-launcher                           Pinned apps + launcher layout         yes
-provider_contacts                  ContactsProvider store                yes
-provider_sms                       SmsProvider store                     yes
-provider_media                     MediaProvider store                   yes
-os_clipboard_v1                    ClipboardService                      yes
+os_overrides                       build + telephony + SIMULATOR_CONFIG  yes (per tab session)
+                                    scenario overrides (kept separate
+                                    from os_state)
+os_launcher                        Pinned apps + launcher layout         yes (per tab session)
+os_clipboard                       ClipboardService                      yes (per tab session)
+os_theme / os_random / os_wmr_vars Active theme, episode PRNG state,     yes (per tab session)
+                                    WMR variables
+<manifest.id>                      App state overlays                    yes (per tab session)
+                                    (createDeviceAppStore)
+provider_contacts / provider_sms   Shared ContentProviders               yes (per tab session)
+  / provider_media                  (createProviderStore)
+fs                                 Virtual /sdcard file system           yes (per tab session)
+                                    (device/fs.ts + session blobs)
+
 (in-memory only)                   TaskManager, NotificationService,     no — reboot
                                     KeyboardService, SystemShadeService,
                                     TextSelectionService, LocationService*
@@ -248,23 +254,17 @@ os_clipboard_v1                    ClipboardService                      yes
 * LocationService is volatile but **seeded from SIMULATOR_CONFIG.location**
   on every reload — it's the only volatile service that re-initializes
   from a config preset instead of a blank state.
-
-IndexedDB database                 Contents                              Persisted?
-─────────────────────────────────  ─────────────────────────────────     ──────────
-mobile-gym file system DB          FileSystemService virtual files       yes
 ```
 
-The rule of thumb: **content data is persisted, runtime/UI/session is volatile**. Browser refresh = device reboot. This is what makes `__SIM__.reset()` cheap and deterministic.
+The rule of thumb: **content data is persisted per device session, runtime/UI/session is volatile, and runtime code makes zero `localStorage` calls**. Browser refresh = device reboot against the same tab's `mg_device_session` (`sessionStorage`). This is what makes `__SIM__.reset()` cheap and deterministic.
 
 Permissions are an **Android-aligned exception** to the volatile-runtime rule: once the user grants a runtime permission it persists across reboots (in real Android, in the system's package manager database; here, inside `os_state`). `PermissionService` is a facade over `OsStateStore.permissions`, not its own volatile store.
-
-There is currently **no boot-time cleanup** of historical localStorage keys. If you see legacy keys (`os_quick_settings_v2`, `os_device_v1`, etc.) in a browser dump, they're stale from earlier simulator versions — the current code neither writes nor cleans them.
 
 ## SIMULATOR_CONFIG layer
 
 `os/data/simulatorConfig.ts` exports `SIMULATOR_CONFIG`, a configuration layer that has **no Android counterpart** — it controls the simulator itself. It's intentionally separated from `OS_DEFAULTS` (which mirrors a clean factory Android device) so the device model stays "pure".
 
-Sections include `framework`, `time`, `location`, `ai`, `display`, and `intent`. Bench scenarios that need to override fields here (e.g. force a specific simulated location, change the chooser behavior, set theme color) write into `__os_scenario_overrides__` — the same channel as `build` / `telephony` overrides, handled by `os/managers/registry.ts`.
+Sections include `framework`, `time`, `location`, `ai`, `display`, and `intent`. Bench scenarios that need to override fields here (e.g. force a specific simulated location, change the chooser behavior, set theme color) write into `os_overrides` — the same channel as `build` / `telephony` overrides, handled by `os/managers/registry.ts`.
 
 See [`../state/os-state.md`](../state/os-state.md) for the per-section breakdown.
 
@@ -274,7 +274,7 @@ You'll rarely need to. If you do:
 
 - **New service** — drop a TS file in `os/` (top level), expose its API on `window.__OS__.<service>` via the OSContext provider, and add the TypeScript surface to `os/types/globals.d.ts`. Use `createOsStore` if it needs persistence, `createVolatileOsStore` otherwise.
 - **New manager** — file in `os/managers/`, wire it into `OsStateStore` writes and `managers/registry.ts` for preference routing.
-- **New provider** — file in `os/providers/`, persist its own store, expose via `ContentResolver` queries. Add a `state.os.providers.<name>` entry to `AppStateRegistry`.
+- **New provider** — file in `os/providers/`, back its store with `createProviderStore` (`os/providers/providerStore.ts`), which calls `registerProviderStore` in `os/createOsStore.ts` to expose `state.os.providers.<name>` and sync with the device session, and expose queries via `ContentResolver`.
 
 For all three, follow what the existing examples do — the framework is small, and copying patterns is faster than reading more docs.
 

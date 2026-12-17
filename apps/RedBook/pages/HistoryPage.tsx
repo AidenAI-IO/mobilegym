@@ -1,22 +1,20 @@
 import { useRedBookStrings } from '../hooks/useRedBookStrings';
 import React from 'react';
 import { useRedBookStore } from '../state';
-import { useRedBookView } from '../data/view';
+import { useRedBookNotes } from '../data/view';
 import { useShallow } from 'zustand/react/shallow';
 import { IcNavBack, IcDelete } from '../res/icons';
 const ChevronLeft = IcNavBack, Trash2 = IcDelete;
 import { useRedBookGestures } from '../hooks/useRedBookGestures';
 import { Note } from '../types';
+import { routes } from '../routes';
+import { QueryErrorState } from '../components/QueryErrorState';
 export const HistoryPage: React.FC = () => {
   const s = useRedBookStrings();
   const { history, clearHistory } = useRedBookStore(useShallow(s => ({ history: s.history, clearHistory: s.clearHistory })));
-  const view = useRedBookView();
-  const { bindTap, bindBack } = useRedBookGestures();
-  const notes = React.useMemo(
-    () => history.map(id => view.notesById[id]).filter((n): n is Note => Boolean(n)),
-    [history, view.notesById],
-  );
-  const getAuthor = (note: Note) => view.usersById[note.authorId];
+  const { bindNav, bindBack } = useRedBookGestures();
+  const { notes, authorsById, error: notesError, retry: retryNotes } = useRedBookNotes(history);
+  const getAuthor = (note: Note) => authorsById[note.authorId];
 
   return (
     <div className="h-full flex flex-col bg-app-surface">
@@ -39,7 +37,7 @@ export const HistoryPage: React.FC = () => {
                 <div
                     key={note.id}
                     className="bg-app-surface rounded-lg overflow-hidden shadow-sm border border-gray-100"
-                    {...bindTap('note.open', { params: { id: note.id } })}
+                    {...bindNav(routes.note, { params: { id: note.id } })}
                 >
                     <div className="aspect-[3/4] relative">
                         <img src={note.images[0]} className="w-full h-full object-cover" />
@@ -55,9 +53,13 @@ export const HistoryPage: React.FC = () => {
             ))}
         </div>
         {notes.length === 0 && (
-            <div className="flex flex-col items-center justify-center h-[300px] text-gray-400">
-                {s.no_browsing_history}
-            </div>
+            notesError ? (
+                <QueryErrorState onRetry={retryNotes} />
+            ) : (
+                <div className="flex flex-col items-center justify-center h-[300px] text-gray-400">
+                    {s.no_browsing_history}
+                </div>
+            )
         )}
       </div>
     </div>

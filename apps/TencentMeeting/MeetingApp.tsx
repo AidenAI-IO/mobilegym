@@ -1,7 +1,9 @@
 import { useTencentMeetingStrings } from './hooks/useTencentMeetingStrings';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { MemoryRouter, Route, Routes, useLocation, Outlet } from 'react-router-dom';
+import { MemoryRouter, Route, useLocation, Outlet } from 'react-router-dom';
+import { RouteScrollContainer } from '../../os/components/RouteScrollContainer';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { useAppNavigationHandler } from '../../os/hooks/useAppNavigationHandler';
 
 import { HomePage } from './pages/HomePage';
@@ -24,9 +26,9 @@ import { MeetingDetailPage } from './pages/MeetingDetailPage';
 import { EditMeetingPage } from './pages/EditMeetingPage';
 import { IcTabMeeting, IcTabContacts, IcTabMe } from './res/icons';
 import { MeetingAttendeesPage } from './pages/MeetingAttendeesPage';
-import { useAppNavigate } from './navigation';
 import { useMeetingGestures } from './hooks/useMeetingGestures';
-import { TransitionId } from './navigation.declaration';
+import { routes } from './routes';
+import { useNav } from '../../os/navigation';
 import { useAppStrings } from '../../os/useAppStrings';
 import { dimensToCssVars, themeToCssVars } from '../../os/utils/themeToCssVars';
 import { applySkinToThemeColors } from '../../os/SkinService';
@@ -38,7 +40,7 @@ import { anim } from './res/anim';
 import { dimens } from './res/dimens';
 
 const MeetingNavigationHandler = () => {
-    const { back } = useAppNavigate();
+    const { back } = useNav();
     const location = useLocation();
 
     const handleBack = useCallback(() => {
@@ -56,15 +58,15 @@ const MeetingNavigationHandler = () => {
 };
 
 const TabBar = () => {
-    const { bindTap } = useMeetingGestures();
+    const { bindNav } = useMeetingGestures();
     const location = useLocation();
     const currentPath = location.pathname;
     const s = useTencentMeetingStrings();
 
     const tabs = [
-        { id: 'home', label: s.tab_meeting, path: '/', icon: IcTabMeeting, transition: 'tab.home' as TransitionId },
-        { id: 'contacts', label: s.tab_contacts, path: '/contacts', icon: IcTabContacts, transition: 'tab.contacts' as TransitionId },
-        { id: 'me', label: s.tab_me, path: '/me', icon: IcTabMe, transition: 'tab.me' as TransitionId },
+        { id: 'home', label: s.tab_meeting, path: '/', icon: IcTabMeeting, route: routes.home },
+        { id: 'contacts', label: s.tab_contacts, path: '/contacts', icon: IcTabContacts, route: routes.contacts },
+        { id: 'me', label: s.tab_me, path: '/me', icon: IcTabMe, route: routes.me },
     ];
 
     return (
@@ -74,7 +76,7 @@ const TabBar = () => {
                 return (
                     <div
                         key={tab.id}
-                        {...bindTap(tab.transition)}
+                        {...bindNav(tab.route, { replace: true })}
                         className={`flex flex-col items-center justify-center flex-1 h-full active:scale-95 transition-transform ${isActive ? 'text-app-primary' : 'text-gray-400'}`}
                     >
                         <tab.icon size={24} fill={isActive && tab.id === 'me' ? 'currentColor' : 'none'} strokeWidth={isActive ? 2.5 : 2} />
@@ -86,29 +88,23 @@ const TabBar = () => {
     );
 };
 
+/** The main tabs: one instance each, kept while you are on another tab (ActivityRouteHost). */
+const MAIN_TAB_PATHS = ['/', '/contacts', '/me'] as const;
+
 const Layout = () => {
     const { pathname } = useLocation();
-    
-    // Show home page for root path
-    const showHome = pathname === '/';
-    const isMainTab = ['/', '/contacts', '/me'].includes(pathname);
-    
+    const isMainTab = (MAIN_TAB_PATHS as readonly string[]).includes(pathname);
+
     return (
         <div className="flex flex-col h-full bg-white select-none">
             <div className="flex-1 overflow-hidden relative">
-                {/* Main Tabs (Persistent) */}
-                <div style={{ display: showHome ? 'block' : 'none' }} className="h-full overflow-auto no-scrollbar">
-                    <HomePage />
-                </div>
-                <div style={{ display: pathname === '/contacts' ? 'block' : 'none' }} className="h-full overflow-auto no-scrollbar">
-                    <ContactsPage />
-                </div>
-                <div style={{ display: pathname === '/me' ? 'block' : 'none' }} className="h-full overflow-auto no-scrollbar">
-                    <MePage />
-                </div>
-
-                {/* Sub-pages (Dynamic) */}
-                {!isMainTab && <Outlet />}
+                {isMainTab ? (
+                    <RouteScrollContainer className="h-full overflow-auto no-scrollbar">
+                        <Outlet />
+                    </RouteScrollContainer>
+                ) : (
+                    <Outlet />
+                )}
             </div>
 
             {/* Show TabBar if it's a main tab */}
@@ -137,12 +133,12 @@ export const MeetingApp: React.FC = () => {
         <div className="h-full w-full" style={cssVars as React.CSSProperties}>
             <MemoryRouter>
                 <MeetingNavigationHandler />
-                <Routes>
+                {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+                <ActivityRouteHost persistent={MAIN_TAB_PATHS}>
                     <Route path="/" element={<Layout />}>
-                        {/* Main logic handled in Layout, these routes are just for matching */}
-                        <Route index element={<div />} />
-                        <Route path="contacts" element={<div />} />
-                        <Route path="me" element={<div />} />
+                        <Route index element={<HomePage />} />
+                        <Route path="contacts" element={<ContactsPage />} />
+                        <Route path="me" element={<MePage />} />
 
                         {/* Sub pages */}
                         <Route path="join" element={<JoinMeetingPage />} />
@@ -164,7 +160,7 @@ export const MeetingApp: React.FC = () => {
                         {/* Messages (tab state via query params) */}
                         <Route path="messages" element={<MessagesPage />} />
                     </Route>
-                </Routes>
+                </ActivityRouteHost>
             </MemoryRouter>
         </div>
     );

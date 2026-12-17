@@ -9,7 +9,9 @@ import { colors, colorsDark } from './res/colors';
 import { colorStates, colorStatesDark } from './res/colors.states';
 import { dimens } from './res/dimens';
 import { anim } from './res/anim';
-import { MemoryRouter, Routes, Route, useLocation, Outlet } from 'react-router-dom';
+import { MemoryRouter, Route, useLocation, Outlet } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
+import { RouteScrollContainer } from '../../os/components/RouteScrollContainer';
 import { IcTabHome, IcTabFinance, IcTabVideo, IcTabMessage, IcTabMe, IcScan, IcQrCode, IcBus, IcWalletCards, IcSecureCheck, IcFastPay, IcTicket, IcTaxi, IcMovie, IcTransfer, IcCard, IcPhone, IcGrid, IcApp, IcPiggyBank, IcCoins, IcTrend, IcShield, IcReceive, IcMore, IcNavBack, IcSearch, IcAdd, IcExpand, IcNavForward, IcSettings, IcHeadphone, IcArrow, IcHelp, IcClock, IcClose, IcFile, IcChart, IcWallet, IcCircle, IcDroplet, IcBusiness, IcBank, IcBuilding, IcMedical, IcHeart } from './res/icons';
 import { useAlipayStore, computeUnread } from './state';
 import { HomePage } from './pages/HomePage';
@@ -65,6 +67,7 @@ import { RechargeCardPage } from './pages/RechargeCardPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { RefundPage } from './pages/RefundPage';
 import { ScanPage } from './pages/ScanPage';
+import { routes } from './routes';
 
 
 // Icon mapping for dynamic icons from config
@@ -85,7 +88,7 @@ const TabBar: React.FC = () => {
   const activeTab = TAB_PATH_TO_ID[pathname] ?? '';
   const conversations = useAlipayStore(s => s.conversations);
   const chatHistory = useAlipayStore(s => s.chatHistory);
-  const { bindTap } = useAlipayGestures();
+  const { bindNav } = useAlipayGestures();
   const s = useAlipayStrings();
   const locale = useLocale();
   const isEnglish = locale === 'en';
@@ -108,14 +111,14 @@ const TabBar: React.FC = () => {
               key={tab.id}
               className="flex flex-col items-center justify-center py-1 px-2 relative"
               {...(tab.id === 'home'
-                ? bindTap<HTMLButtonElement>('tab.home')
+                ? bindNav(routes.home, { replace: true })
                 : tab.id === 'finance'
-                  ? bindTap<HTMLButtonElement>('tab.finance')
+                  ? bindNav(routes.finance, { replace: true })
                   : tab.id === 'video'
-                    ? bindTap<HTMLButtonElement>('tab.video')
+                    ? bindNav(routes.video, { replace: true })
                     : tab.id === 'messages'
-                      ? bindTap<HTMLButtonElement>('tab.messages')
-                      : bindTap<HTMLButtonElement>('tab.my'))}
+                      ? bindNav(routes.messages, { replace: true })
+                      : bindNav(routes.my, { replace: true }))}
             >
             <div className="relative">
               {tab.id === 'home' ? (
@@ -151,53 +154,24 @@ const TabBar: React.FC = () => {
   );
 };
 
+/** Main tabs share the page scroll container; each reopens where it was left. */
+const MAIN_TAB_PATHS = ['/', '/finance', '/video', '/messages', '/my'];
+
 const Layout: React.FC = () => {
   const { pathname } = useLocation();
-  const isMainTab = ['/', '/finance', '/video', '/messages', '/my'].includes(pathname);
+  const isMainTab = MAIN_TAB_PATHS.includes(pathname);
   const showTabBar = isMainTab;
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
-
-  React.useEffect(() => {
-    const el = scrollRef.current;
-    const key = `alipay_layout_scroll_v1:${pathname}`;
-    try {
-      const raw = window.sessionStorage.getItem(key);
-      const top = raw ? Number(raw) : 0;
-      if (el && Number.isFinite(top) && top > 0) {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            if (scrollRef.current) scrollRef.current.scrollTop = top;
-          });
-        });
-      }
-    } catch {}
-
-    return () => {
-      const el = scrollRef.current;
-      try {
-        if (el) window.sessionStorage.setItem(key, String(el.scrollTop));
-      } catch {}
-    };
-  }, [pathname]);
 
   return (
     <div className="h-full w-full flex flex-col">
-      <div
-        ref={scrollRef}
-        data-scroll-container="main"
-        data-scroll-direction="vertical"
+      <RouteScrollContainer
         className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar"
+        rememberPaths={MAIN_TAB_PATHS}
       >
-        {/* 主 Tab 常驻挂载，使用条件渲染控制显示 */}
-        {pathname === '/' && <HomePage />}
-        {pathname === '/finance' && <FinancePage />}
-        {pathname === '/video' && <VideoPage />}
-        {pathname === '/messages' && <MessagesPage />}
-        {pathname === '/my' && <MyPage />}
-
-        {/* 子页面互斥渲染 */}
-        {!isMainTab && <Outlet />}
-      </div>
+        {/* 每个页面实例各有一份 Layout（ActivityRouteHost）：子页面留在返回栈里；
+            主 Tab 切换时照旧重建，位置由 rememberPaths 记住 */}
+        <Outlet />
+      </RouteScrollContainer>
       
       {showTabBar && <TabBar />}
     </div>
@@ -223,7 +197,8 @@ export const AlipayApp: React.FC = () => {
     <div className="w-full h-full bg-app-bg overflow-hidden">
         <MemoryRouter>
           <AlipayNavigationHandler />
-          <Routes>
+          {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+          <ActivityRouteHost>
             <Route path="/" element={<Layout />}>
               <Route index element={<HomePage />} />
               <Route path="finance" element={<FinancePage />} />
@@ -277,7 +252,7 @@ export const AlipayApp: React.FC = () => {
               <Route path="pay/transfer/success" element={<TransferSuccessPage />} />
               <Route path="pay/cashier" element={<CashierPage />} />
             </Route>
-          </Routes>
+          </ActivityRouteHost>
         </MemoryRouter>
       </div>
     </div>

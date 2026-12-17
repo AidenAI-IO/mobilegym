@@ -2,29 +2,30 @@ import React from 'react';
 import { useLocale } from '@/os/locale';
 import { IcRepost, IcTabSearch } from '../res/icons';
 import { useXStore, selectEffectiveFollowedSet } from '../state';
-import { useXAllUsers, useXRecentSearches, useXSearchPosts } from '../data/view';
+import { useXMatchUsers, useXRecentSearches, useXSearchPosts } from '../data/view';
 import { useXGestures } from '../hooks/useXGestures';
 import { useXStrings } from '../hooks/useXStrings';
 import { BookmarkToast } from '../components/BookmarkToast';
-import { XRetweetSheet } from '../components/XRetweetSheet';
+import { XRetweetSheet, useRetweetSheetPostId } from '../components/XRetweetSheet';
 import { XTimelinePostCard } from '../components/XTimelinePostCard';
 import { compareXPostsByRecencyDesc } from '../utils/formatTime';
+import { routes } from '../routes';
 
 type SearchTab = 'hot' | 'latest' | 'people' | 'video' | 'photo';
 
 export const SearchInputPage: React.FC = () => {
   const recentSearches = useXRecentSearches();
-  const users = useXAllUsers();
   const followedSet = useXStore(selectEffectiveFollowedSet);
   const toggleFollow = useXStore(s => s.toggleFollow);
   const toggleRetweet = useXStore(s => s.toggleRetweet);
   const setSearchQuery = useXStore(s => s.setSearchQuery);
-  const { bindBack, bindTap, go } = useXGestures();
+  const { bindBack, bindNav, nav } = useXGestures();
   const s = useXStrings();
   const locale = useLocale();
   const [inputValue, setInputValue] = React.useState('');
   const [activeTab, setActiveTab] = React.useState<SearchTab>('hot');
-  const [retweetMenuPostId, setRetweetMenuPostId] = React.useState<string | null>(null);
+  const retweetMenuPostId = useRetweetSheetPostId();
+  const openRetweetMenu = (postId: string) => nav.push(routes.searchInput, {}, { search: { sheet: 'retweet', sheetPostId: postId } });
   const [showBookmarkToast, setShowBookmarkToast] = React.useState(false);
   const query = inputValue.trim().toLowerCase();
 
@@ -33,45 +34,9 @@ export const SearchInputPage: React.FC = () => {
     return () => setSearchQuery('');
   }, [inputValue, setSearchQuery]);
 
-  // People Search: user-input fuzzy match, 不属于 data contract 范围, 允许 case-insensitive。
-  // 这是除 selectSearchPosts 之外的另一个合法 lowercase 例外, 都仅用于 query/content 文本匹配。
-  const matchedUsers = React.useMemo(() => {
-    if (!query) return [];
-
-    const list = Object.values(users) as Array<{
-      id: string;
-      name?: string;
-      restId?: string;
-      followers?: number;
-      avatar?: string;
-      verified?: boolean;
-      bio?: string;
-    }>;
-
-    const scored = list
-      .map(user => {
-        const name = (user.name || '').toLowerCase();
-        const id = (user.id || '').toLowerCase();
-        const restId = (user.restId || '').toLowerCase();
-        const normalizedQuery = query.replace(/^@/, '');
-        const hit =
-          name.includes(query) ||
-          id.includes(normalizedQuery) ||
-          restId.includes(query);
-
-        if (!hit) return null;
-
-        const exactId = id === normalizedQuery;
-        const starts = id.startsWith(normalizedQuery) || name.startsWith(query);
-
-        const score = (exactId ? 300 : 0) + (starts ? 50 : 0);
-        return { user, score };
-      })
-      .filter(Boolean) as { user: any; score: number }[];
-
-    scored.sort((a, b) => b.score - a.score || (b.user.followers ?? 0) - (a.user.followers ?? 0));
-    return scored.slice(0, 20).map(item => item.user);
-  }, [query, users]);
+  // People Search: user-input fuzzy match (device server `matchUsers`), 不属于 data contract 范围,
+  // 允许 case-insensitive。与 searchPosts 一样仅用于 query/content 文本匹配。
+  const matchedUsers = useXMatchUsers(query);
 
   const matchedPosts = useXSearchPosts(query);
 
@@ -123,7 +88,7 @@ export const SearchInputPage: React.FC = () => {
           like: 'search.post.like',
           bookmark: 'search.post.bookmark',
         }}
-        onRetweetTrigger={setRetweetMenuPostId}
+        onRetweetTrigger={openRetweetMenu}
         onBookmarkAdded={() => setShowBookmarkToast(true)}
         showCounts
       />
@@ -185,7 +150,7 @@ export const SearchInputPage: React.FC = () => {
                   <div
                     key={user.id}
                     className="flex cursor-pointer items-center border-b border-app-border px-4 py-3 active:bg-gray-100"
-                    {...bindTap('user.open.fromSearch', { params: { id: user.id } })}
+                    {...bindNav(routes.user, { params: { id: user.id } })}
                   >
                     <div className="mr-3 h-10 w-10 shrink-0 overflow-hidden rounded-full bg-gray-200">
                       {user.avatar ? (
@@ -234,7 +199,7 @@ export const SearchInputPage: React.FC = () => {
                         <div
                           key={user.id}
                           className="flex w-[150px] min-w-[150px] cursor-pointer flex-col overflow-hidden rounded-xl border border-app-border bg-app-surface"
-                          {...bindTap('user.open.fromSearch', { params: { id: user.id } })}
+                          {...bindNav(routes.user, { params: { id: user.id } })}
                         >
                           <div className="relative h-16 bg-blue-500">
                             <div className="absolute bottom-[-20px] left-1/2 h-10 w-10 -translate-x-1/2 overflow-hidden rounded-full border-2 border-app-bg bg-gray-200">
@@ -290,7 +255,7 @@ export const SearchInputPage: React.FC = () => {
             <div
               key={item.id}
               className="flex cursor-pointer items-center px-4 py-3 active:bg-gray-100"
-              {...(item.type === 'user' && item.userId ? bindTap('user.open.fromSearch', { params: { id: item.userId } }) : {})}
+              {...(item.type === 'user' && item.userId ? bindNav(routes.user, { params: { id: item.userId } }) : {})}
             >
               {item.type === 'user' && item.user ? (
                 <>
@@ -315,15 +280,7 @@ export const SearchInputPage: React.FC = () => {
         </div>
       )}
 
-      <XRetweetSheet
-        postId={retweetMenuPostId}
-        onClose={() => setRetweetMenuPostId(null)}
-        onRetweet={toggleRetweet}
-        onQuote={postId => {
-          go('compose.open', { quotedPostId: postId });
-        }}
-        onViewActivity={postId => go('status.activity.open', { id: postId })}
-      />
+      <XRetweetSheet postId={retweetMenuPostId} onRetweet={toggleRetweet} />
       <BookmarkToast visible={showBookmarkToast} onClose={() => setShowBookmarkToast(false)} />
     </div>
   );

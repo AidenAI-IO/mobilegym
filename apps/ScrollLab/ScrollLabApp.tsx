@@ -1,14 +1,16 @@
 import { useCallback } from 'react';
-import { MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Navigate, Route, useLocation } from 'react-router-dom';
 import { useAppNavigationHandler } from '@/os/hooks/useAppNavigationHandler';
 import { manifest } from './manifest';
-import { useScrollLabGestures } from './hooks/useScrollLabGestures';
+import { ActivityRouteHost } from '@/os/components/ActivityRouteHost';
+import { useNav } from '@/os/navigation';
+import { routes } from './routes';
 import { ScrollLabListPage } from './pages/ScrollLabListPage';
 import { ScrollLabDetailPage } from './pages/ScrollLabDetailPage';
 
 function ScrollLabNavigationHandler() {
   const location = useLocation();
-  const { back } = useScrollLabGestures();
+  const { back } = useNav();
 
   const handleBackPress = useCallback((): boolean => {
     if (location.pathname === '/') return false;
@@ -24,11 +26,11 @@ function ScrollLabRoutes() {
   return (
     <>
       <ScrollLabNavigationHandler />
-      <Routes>
-        <Route path="/" element={<ScrollLabListPage />} />
-        <Route path="/item/:itemId" element={<ScrollLabDetailPage />} />
+      <ActivityRouteHost>
+        <Route path={routes.list.path} element={<ScrollLabListPage />} />
+        <Route path={routes.item.path} element={<ScrollLabDetailPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      </ActivityRouteHost>
     </>
   );
 }

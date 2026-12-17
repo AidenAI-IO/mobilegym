@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo } from 'react';
 import { IcSearch, IcGaming, IcMail, IcMenu, IcMonitorPlay, IcMute, IcMoreVertical, IcLike, IcAlignLeft } from '../res/icons';
 const Search = IcSearch, Gamepad2 = IcGaming, Mail = IcMail, Menu = IcMenu, MonitorPlay = IcMonitorPlay, VolumeX = IcMute, MoreVertical = IcMoreVertical, ThumbsUp = IcLike, AlignLeft = IcAlignLeft;
 import type { BilibiliVideo } from '../data';
-import { useVideos } from '../hooks/useData';
+import { useVideosByIds } from '../hooks/useData';
+import { LoadErrorView } from '../components/LoadErrorView';
 
 import { RECOMMEND_DATA } from '../data/recommendData';
 import { useBilibiliStore } from '../state';
@@ -16,6 +17,7 @@ import { BilibiliDanmakuIcon } from '../res/icons';
 import { useLocale } from '@/apps/Bilibili/locale';
 import { useBilibiliStrings } from '../hooks/useBilibiliStrings';
 import { formatBilibiliStat } from '../utils/localize';
+import { routes } from '../routes';
 
 const formatDuration = (val: number | string | undefined) => {
     if (!val) return '00:00';
@@ -38,13 +40,13 @@ const formatDuration = (val: number | string | undefined) => {
 
 const BigVideoCard: React.FC<{ video: BilibiliVideo; locale: 'zh-Hans' | 'en' }> = ({ video, locale }) => {
     const coverSrc = typeof video.cover === 'string' && !video.cover.startsWith('#') ? video.cover : '';
-    const { bindTap } = useBilibiliGestures();
+    const { bindNav } = useBilibiliGestures();
 
     return (
         <div
             className="bg-app-surface mx-2 mt-2 rounded-lg overflow-hidden shadow-sm active:scale-[0.98]"
             style={{ transition: 'transform var(--app-duration-quick) var(--app-easing-standard)' }}
-            {...bindTap('video.open', { params: { bvid: video.id } })}
+            {...bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
         >
             {/* Cover Area */}
             <div className="relative aspect-video bg-gray-200">
@@ -100,13 +102,13 @@ const BigVideoCard: React.FC<{ video: BilibiliVideo; locale: 'zh-Hans' | 'en' }>
 
 const VideoCard: React.FC<{ video: BilibiliVideo; locale: 'zh-Hans' | 'en'; adLabel: string }> = ({ video, locale, adLabel }) => {
     const coverSrc = typeof video.cover === 'string' && !video.cover.startsWith('#') ? video.cover : '';
-    const { bindTap } = useBilibiliGestures();
+    const { bindNav } = useBilibiliGestures();
 
     return (
         <div
             className="bg-app-surface rounded-lg overflow-hidden shadow-sm flex flex-col h-full active:scale-95"
             style={{ transition: 'transform var(--app-duration-quick) var(--app-easing-standard)' }}
-            {...bindTap('video.open', { params: { bvid: video.id } })}
+            {...bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
         >
             <div className="relative aspect-video bg-gray-200">
                 {coverSrc ? (
@@ -153,14 +155,15 @@ const VideoCard: React.FC<{ video: BilibiliVideo; locale: 'zh-Hans' | 'en'; adLa
     );
 };
 
+const RECOMMEND_IDS = RECOMMEND_DATA.map(v => v.id);
+
 interface HomePageProps {
     activeTab?: string;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({ activeTab: urlTab = 'recommend' }) => {
     const user = useBilibiliStore(s => s.user);
-    const { bindTap } = useBilibiliGestures();
-    const VIDEO_DATA = useVideos();
+    const { bindNav } = useBilibiliGestures();
     const locale = useLocale();
     const s = useBilibiliStrings();
     const text = locale === 'en'
@@ -186,24 +189,12 @@ export const HomePage: React.FC<HomePageProps> = ({ activeTab: urlTab = 'recomme
     ];
     const activeTab = tabs.some((tab) => tab.key === urlTab) ? urlTab : 'recommend';
 
-    const getUniqueVideos = () => {
-        const sourceData = RECOMMEND_DATA.length > 0 ? RECOMMEND_DATA : VIDEO_DATA;
-        return sourceData.map(v => VIDEO_DATA.find(vd => vd.id === v.id) || v);
-    };
-
-    const [videos, setVideos] = useState<BilibiliVideo[]>(getUniqueVideos());
-
-    // Reset scroll when tab changes
-    // ...
-
-    useEffect(() => {
-        if (activeTab === 'recommend') {
-            setVideos(getUniqueVideos());
-        } else if (activeTab === 'hot') {
-            // 热门也用 V2 data，但在 HotTab 组件里处理展示逻辑
-            setVideos(getUniqueVideos());
-        }
-    }, [activeTab, VIDEO_DATA]);
+    // 推荐流：recommend.json 的条目补全为视频库里的完整记录；加载完成前不渲染
+    const recommended = useVideosByIds(RECOMMEND_IDS);
+    const videos = useMemo<BilibiliVideo[]>(
+        () => (recommended.loading ? [] : RECOMMEND_DATA.map(v => recommended.byId.get(v.id) || v)),
+        [recommended.loading, recommended.byId],
+    );
 
     const renderContent = () => {
         switch (activeTab) {
@@ -219,6 +210,7 @@ export const HomePage: React.FC<HomePageProps> = ({ activeTab: urlTab = 'recomme
 
                 return (
                     <div className="flex-1 overflow-y-auto no-scrollbar">
+                        {Boolean(recommended.error) && <LoadErrorView compact onRetry={recommended.retry} />}
                         {/* Big Card for the first video */}
                         {firstVideo && <BigVideoCard video={firstVideo} locale={locale} />}
 
@@ -241,7 +233,7 @@ export const HomePage: React.FC<HomePageProps> = ({ activeTab: urlTab = 'recomme
                     <img src={user.avatar} alt="avatar" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                 </div>
                 <div
-                    {...bindTap('search.open')}
+                    {...bindNav(routes.search)}
                     className="flex-1 h-8 bg-gray-100 rounded-full flex items-center px-3 gap-2 text-gray-400 active:scale-95 transition-transform origin-center"
                 >
                     <Search size={16} />
@@ -261,7 +253,7 @@ export const HomePage: React.FC<HomePageProps> = ({ activeTab: urlTab = 'recomme
                             return (
                                 <button
                                     key={tab.key}
-                                    {...(isActive || isDisabled ? {} : bindTap('home.tab.switch', { params: { tab: tab.key } }))}
+                                    {...(isActive || isDisabled ? {} : bindNav(routes.home, { search: { tab: tab.key as (typeof routes.home.search.tab)[number] }, replace: true }))}
                                     className={`flex-shrink-0 px-3 py-2 text-[16px] font-medium whitespace-nowrap relative text-center ${isActive ? 'text-app-primary' : 'text-gray-600'} ${isDisabled ? 'opacity-60 pointer-events-none' : ''}`}
                                 >
                                     {tab.label}
@@ -273,7 +265,7 @@ export const HomePage: React.FC<HomePageProps> = ({ activeTab: urlTab = 'recomme
                         })}
                     </div>
                 </div>
-                <div className="px-2 text-gray-600 flex-none" {...bindTap('partitions.open')}>
+                <div className="px-2 text-gray-600 flex-none" {...bindNav(routes.partitions)}>
                     <Menu size={20} />
                 </div>
             </div>

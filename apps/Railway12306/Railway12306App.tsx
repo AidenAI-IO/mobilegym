@@ -1,13 +1,21 @@
 import React, { useCallback, useEffect, useRef } from 'react';
+import { RouteScrollContainer } from '../../os/components/RouteScrollContainer';
 import {
-  MemoryRouter, Routes, Route, Navigate, useLocation, useNavigate, Outlet,
+  MemoryRouter,
+  Route,
+  Navigate,
+  useLocation,
+  useNavigate,
+  Outlet,
   UNSAFE_NavigationContext,
 } from 'react-router-dom';
-import { useAppNavigate } from './navigation';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
+import { useNav } from '../../os/navigation';
 import { useRailwayGestures } from './hooks/useRailwayGestures';
 import { useAppNavigationHandler } from '../../os/hooks/useAppNavigationHandler';
 import { AppNavigatorRegistry } from '../../os/AppNavigatorRegistry';
 import { useActivityContext } from '../../os/ActivityContext';
+import { TaskManager } from '../../os/TaskManager';
 
 // TabBar icons
 import iconHomeNormal from './assets/tabbar/icon_home_normal.webp';
@@ -83,13 +91,14 @@ import { useAppStrings } from '../../os/useAppStrings';
 import { strings } from './res/strings';
 import { stringsEn } from './res/strings.en';
 import { initStations } from './services/stationService';
+import { routes } from './routes';
 
 // ─── NavigationHandler ──────────────────────────────────────────
 const RailwayNavigationHandler: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { back } = useAppNavigate();
-  const { activityId } = useActivityContext();
+  const nav = useNav(); const back = nav.back;
+  const { taskId, activityId } = useActivityContext();
   const { navigator } = React.useContext(UNSAFE_NavigationContext);
   const historyIndexRef = useRef(0);
 
@@ -99,6 +108,10 @@ const RailwayNavigationHandler: React.FC = () => {
   }, [location, navigator]);
 
   const handleBackPress = useCallback((): boolean => {
+    if (location.pathname === '/payment-success') {
+      nav.replace(routes.home, {}, { popTo: '/' });
+      return true;
+    }
     const mem = navigator as any;
     const idx = typeof mem.index === 'number' ? mem.index : historyIndexRef.current;
     if (idx > 0) {
@@ -106,18 +119,32 @@ const RailwayNavigationHandler: React.FC = () => {
       return true;
     }
     return false;
-  }, [back, navigator]);
+  }, [back, location.pathname, nav, navigator]);
 
-  // Per-activity navigation registration (activity-system level)
+  const backRef = useRef(handleBackPress);
+  backRef.current = handleBackPress;
+
+  // Per-activity navigation registration for the task's root activity (foreign-task and stacked
+  // activities are registered by useAppNavigationHandler).
   useEffect(() => {
+    if (!activityId) return;
+    const state = TaskManager.getState();
+    const task = taskId ? state.tasks.find(t => t.taskId === taskId) : null;
+    const isInForeignTask = task != null && task.rootAppId !== 'railway12306';
+    const isTaskRoot = task == null || task.stack[0]?.activityId === activityId;
+    if (isInForeignTask || !isTaskRoot) return;
+
     // 默认 replace=true 兼容已有调用，但尊重显式 { replace: false }（singleTask 启动需要 push 才能保留 '/' 在历史栈底）。
-    const navFn = (path: string, opts?: { replace?: boolean }) => navigate(path, { replace: opts?.replace ?? true });
-    AppNavigatorRegistry.registerActivity(activityId, { navigate: navFn, back: handleBackPress }, 'railway12306');
+    const activityNav = {
+      navigate: (path: string, opts?: { replace?: boolean }) => navigate(path, { replace: opts?.replace ?? true }),
+      back: () => backRef.current(),
+    };
+    AppNavigatorRegistry.registerActivity(activityId, activityNav, 'railway12306');
 
     return () => {
-      AppNavigatorRegistry.unregisterActivity(activityId);
+      AppNavigatorRegistry.unregisterActivity(activityId, activityNav);
     };
-  }, [activityId, handleBackPress, navigate]);
+  }, [activityId, navigate, taskId]);
 
   useAppNavigationHandler('railway12306', { onBack: handleBackPress });
   return null;
@@ -126,7 +153,7 @@ const RailwayNavigationHandler: React.FC = () => {
 // ─── TabBar ─────────────────────────────────────────────────────
 const TabBar: React.FC = () => {
   const { pathname } = useLocation();
-  const { bindTap } = useRailwayGestures();
+  const { bindNav } = useRailwayGestures();
   const s = useAppStrings(strings, stringsEn);
 
   const TAB_ICON_MAP: Record<string, { normal: string; active: string }> = {
@@ -138,11 +165,11 @@ const TabBar: React.FC = () => {
   };
 
   const tabs = [
-    { id: 'tab.home' as const, name: s.tab_home, key: 'home', path: '/' },
-    { id: 'tab.travel' as const, name: s.tab_travel, key: 'travel', path: '/travel' },
-    { id: 'tab.orders' as const, name: s.tab_orders, key: 'orders', path: '/orders' },
-    { id: 'tab.member' as const, name: s.tab_member, key: 'member', path: '/member' },
-    { id: 'tab.my' as const, name: s.tab_my, key: 'my', path: '/my' },
+    { route: routes.home, name: s.tab_home, key: 'home', path: '/' },
+    { route: routes.travel, name: s.tab_travel, key: 'travel', path: '/travel' },
+    { route: routes.orders, name: s.tab_orders, key: 'orders', path: '/orders' },
+    { route: routes.member, name: s.tab_member, key: 'member', path: '/member' },
+    { route: routes.my, name: s.tab_my, key: 'my', path: '/my' },
   ];
 
   return (
@@ -153,9 +180,9 @@ const TabBar: React.FC = () => {
           const active = pathname === tab.path;
           return (
             <button
-              key={tab.id}
+              key={tab.key}
               className="flex flex-col items-center justify-center flex-1"
-              {...bindTap<HTMLButtonElement>(tab.id)}
+              {...bindNav(tab.route, { replace: true })}
             >
               <img
                 src={active ? TAB_ICON_MAP[tab.key].active : TAB_ICON_MAP[tab.key].normal}
@@ -194,37 +221,11 @@ const Layout: React.FC = () => {
   return (
     <div className="relative w-full h-full bg-app-bg flex flex-col overflow-hidden">
       <div className="flex-1 relative w-full overflow-hidden">
-        {pathname === '/' && (
-          <div data-scroll-container="main" data-scroll-direction="vertical" className="h-full overflow-y-auto no-scrollbar">
-            <HomePage />
-          </div>
-        )}
-        {pathname === '/travel' && (
-          <div data-scroll-container="main" data-scroll-direction="vertical" className="h-full overflow-y-auto no-scrollbar">
-            <TravelServicePage />
-          </div>
-        )}
-        {pathname === '/orders' && (
-          <div data-scroll-container="main" data-scroll-direction="vertical" className="h-full overflow-y-auto no-scrollbar">
-            <OrdersPage />
-          </div>
-        )}
-        {pathname === '/member' && (
-          <div data-scroll-container="main" data-scroll-direction="vertical" className="h-full overflow-y-auto no-scrollbar">
-            <MemberPage />
-          </div>
-        )}
-        {pathname === '/my' && (
-          <div data-scroll-container="main" data-scroll-direction="vertical" className="h-full overflow-y-auto no-scrollbar">
-            <MyPage />
-          </div>
-        )}
-
-        {!isMainTab && (
-          <div data-scroll-container="main" data-scroll-direction="vertical" className="h-full overflow-y-auto no-scrollbar">
-            <Outlet />
-          </div>
-        )}
+        {/* Each page instance renders its own layout (ActivityRouteHost): sub-pages stay on the
+            back stack; main tabs are rebuilt on every switch, as before. */}
+        <RouteScrollContainer className="h-full overflow-y-auto no-scrollbar">
+          <Outlet />
+        </RouteScrollContainer>
       </div>
 
       {isMainTab && <TabBar />}
@@ -258,18 +259,19 @@ const Railway12306App: React.FC = () => {
       <div className="w-full h-full overflow-hidden">
         <MemoryRouter>
           <RailwayNavigationHandler />
-          <Routes>
+          {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+          <ActivityRouteHost>
             <Route path="/auth/login" element={<RailwayLoginPage />} />
             <Route path="/auth/register" element={<RailwayRegisterPage />} />
             <Route path="/auth/register-verify" element={<RegisterVerifyPage />} />
             <Route path="/auth/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/" element={<AuthGuard><Layout /></AuthGuard>}>
-              {/* Main tab routes (rendered conditionally in Layout, Route entries suppress "No routes matched" warnings) */}
-              <Route index element={null} />
-              <Route path="travel" element={null} />
-              <Route path="orders" element={null} />
-              <Route path="member" element={null} />
-              <Route path="my" element={null} />
+              {/* Main tabs */}
+              <Route index element={<HomePage />} />
+              <Route path="travel" element={<TravelServicePage />} />
+              <Route path="orders" element={<OrdersPage />} />
+              <Route path="member" element={<MemberPage />} />
+              <Route path="my" element={<MyPage />} />
               <Route path="station-select" element={<StationSelectPage />} />
               <Route path="date-select" element={<DateSelectPage />} />
               <Route path="query-result" element={<QueryResultPage />} />
@@ -310,7 +312,7 @@ const Railway12306App: React.FC = () => {
               <Route path="refund-success" element={<RefundSuccessPage />} />
               <Route path="order-detail" element={<OrderDetailPage />} />
             </Route>
-          </Routes>
+          </ActivityRouteHost>
         </MemoryRouter>
       </div>
     </div>

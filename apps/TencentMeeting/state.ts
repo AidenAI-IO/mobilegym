@@ -1,4 +1,5 @@
-import { createAppStoreWithActions, memoSelector } from '../../os/createAppStore';
+import { memoSelector } from '../../os/appStoreRegistry';
+import { createDeviceAppStore } from '../../os/device/deviceStore';
 import {
     MEETING_CONFIG,
     ONGOING_MEETINGS,
@@ -18,6 +19,7 @@ import {
     buildQuickMeetingTitle,
     DEFAULT_MEETING_TIMEZONE_VALUE,
 } from './utils/meetingDataValue';
+import { int, nextStream } from '../../os/RandomService';
 
 let localSeq = 0;
 function nextId(prefix: string): string {
@@ -28,9 +30,10 @@ function nextId(prefix: string): string {
 // ---- Helper: pure function, no need to be inside a component ----
 
 const generateMeetingId = (): string => {
-    const part1 = Math.floor(100 + Math.random() * 900);
-    const part2 = Math.floor(100 + Math.random() * 900);
-    const part3 = Math.floor(100 + Math.random() * 900);
+    const rng = nextStream('meeting.id');
+    const part1 = int(rng, 100, 1000);
+    const part2 = int(rng, 100, 1000);
+    const part3 = int(rng, 100, 1000);
     return `${part1} ${part2} ${part3}`;
 };
 
@@ -64,10 +67,11 @@ interface MeetingState {
     contacts: ParticipantInfo[];
     scheduledMeetings: ScheduledMeeting[];
     settings: typeof MEETING_CONFIG.settings;
-    // Ephemeral (excluded from persistence)
+    // Session-synced meeting state (persisted to DeviceServer so reloads and judges observe it)
     activeMeeting: ActiveMeeting | null;
-    pendingMeetingConfig: PendingMeetingConfig | null;
     currentScheduledMeeting: ScheduledMeeting | null;
+    // Page-only handoff between QuickMeetingPage and MeetingPage (`localKeys`)
+    pendingMeetingConfig: PendingMeetingConfig | null;
 }
 
 interface MeetingActions {
@@ -107,18 +111,24 @@ const initialState: MeetingState = {
     contacts: MEETING_CONFIG.contacts,
     scheduledMeetings: MEETING_CONFIG.scheduledMeetings,
     settings: MEETING_CONFIG.settings,
-    // Ephemeral
+    // Session-synced meeting state
     activeMeeting: null,
-    pendingMeetingConfig: null,
     currentScheduledMeeting: null,
+    // Page-only handoff (`localKeys`)
+    pendingMeetingConfig: null,
 };
 
 // ---- Store ----
 
-export const useMeetingStore = createAppStoreWithActions<MeetingState, MeetingActions>(
+// State lives in the device server session (device/stateOnly.ts); the actions
+// below run here as before and every non-local write is saved there.
+// `activeMeeting` and `currentScheduledMeeting` stay synced for reload/judges;
+// `pendingMeetingConfig` is a single-navigation handoff and stays page-only.
+export const useMeetingStore = createDeviceAppStore<MeetingState, MeetingActions>(
     'tencent_meeting',
     initialState,
-    (set, get) => ({
+    { localKeys: ['pendingMeetingConfig'], syncSetState: true },
+    (_device, set, get) => ({
         addHistory: (record: MeetingRecord) => {
             set(state => ({ history: [record, ...state.history] }));
         },
@@ -486,17 +496,6 @@ export const useMeetingStore = createAppStoreWithActions<MeetingState, MeetingAc
             });
         },
     }),
-    {
-        partialize: (state) => {
-            // Exclude functions from persistence
-            const result: Record<string, any> = {};
-            for (const [k, v] of Object.entries(state)) {
-                if (typeof v === 'function') continue;
-                result[k] = v;
-            }
-            return result as Partial<MeetingState>;
-        },
-    },
 );
 
 // ---- Memoized selectors for derived arrays ----

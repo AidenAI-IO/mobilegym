@@ -6,6 +6,7 @@ import { stringsEn } from '../res/strings.en';
 import { useAppStrings } from '@/os/useAppStrings';
 import { useCalendarGestures } from '../hooks/useCalendarGestures';
 import * as TimeService from '@/os/TimeService';
+import { routes } from '../routes';
 const calIcon = (name: string) => name ? `/@app-assets/Calendar/icons/${name}.svg` : '';
 
 const toYmd = (d: Date) => {
@@ -14,7 +15,7 @@ const toYmd = (d: Date) => {
 };
 
 export const CalendarDateJumpPage: React.FC = () => {
-  const { go, bindBack } = useCalendarGestures();
+  const { nav, bindBack, bindTap } = useCalendarGestures();
   const selectedDate = useCalendarStore(selectSelectedDate);
   const setSelectedDate = useCalendarStore(s => s.setSelectedDate);
   const s = useAppStrings(strings, stringsEn);
@@ -24,7 +25,7 @@ export const CalendarDateJumpPage: React.FC = () => {
     const next = TimeService.fromTimestamp(TimeService.parseToTimestamp(`${ymd}T00:00:00`));
     if (Number.isNaN(next.getTime())) return;
     setSelectedDate(next);
-    go('home.open');
+    nav.replace(routes.home);
   };
 
   return (
@@ -51,7 +52,7 @@ export const CalendarDateJumpPage: React.FC = () => {
         </div>
 
         <button
-          onClick={apply}
+          {...bindTap({ kind: 'action', id: 'calendar.dateJump.confirm' }, { onTrigger: apply })}
           className="mt-6 w-full bg-[#3482FF] text-white rounded-2xl py-3 text-[16px] active:opacity-90"
         >
           {s.calculate_jump}

@@ -1,6 +1,6 @@
 import React, { useCallback, useRef } from 'react';
-import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { UNSAFE_NavigationContext } from 'react-router';
+import { MemoryRouter, Route, UNSAFE_NavigationContext, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { applySkinToThemeColors } from '../../os/SkinService';
 import { useDarkMode } from '../../os/hooks/useDarkMode';
 import { useAppNavigationHandler } from '../../os/hooks/useAppNavigationHandler';
@@ -53,13 +53,14 @@ import { IcCloseCircle, IcTabCreate, IcTabHome, IcTabLibrary, IcTabSearch, Spoti
 import { Sidebar } from './components/Sidebar';
 import { useSpotifyGestures } from './hooks/useSpotifyGestures';
 import { useSpotifyStrings } from './hooks/useSpotifyStrings';
+import { routes } from './routes';
 
 const NavigationHandler: React.FC = () => {
   const navigate = useNavigate();
-  const navigator = (React.useContext(UNSAFE_NavigationContext as any) as { navigator?: { index?: number } })?.navigator;
+  const { navigator } = React.useContext(UNSAFE_NavigationContext);
 
   const handleBack = useCallback(() => {
-    const index = (navigator as any).index || 0;
+    const index = (navigator as { index?: number }).index ?? 0;
     if (index > 0) {
       navigate(-1);
       return true;
@@ -107,7 +108,7 @@ const NavigationHandler: React.FC = () => {
 
 const BottomTabBar: React.FC = () => {
   const location = useLocation();
-  const { bindTap, bindBack } = useSpotifyGestures();
+  const { bindTap, bindBack, bindNav } = useSpotifyGestures();
   const s = useSpotifyStrings();
   const isCreate = location.pathname === '/create';
   const isSearchRoute = location.pathname.startsWith('/search');
@@ -115,7 +116,7 @@ const BottomTabBar: React.FC = () => {
   return (
     <div data-hide-on-keyboard className="absolute left-0 right-0 bottom-0 min-h-(--app-tab-bar-height) pb-8 pt-4 bg-gradient-to-t from-black via-black/95 to-transparent flex justify-around items-start z-[60]">
       <button
-        {...(location.pathname === '/' ? bindTap('tab.home', { onTrigger: () => {} }) : bindTap('tab.home'))}
+        {...(location.pathname === '/' ? bindTap('nav.home', { onTrigger: () => {} }) : bindNav(routes.home, { search: { tab: 'all' }, replace: true }))}
         className="flex flex-col items-center gap-1.5 w-16 group transition-colors"
       >
         <IcTabHome
@@ -130,7 +131,7 @@ const BottomTabBar: React.FC = () => {
       </button>
 
       <button
-        {...(location.pathname === '/search' ? bindTap('tab.search', { onTrigger: () => {} }) : bindTap('tab.search'))}
+        {...(location.pathname === '/search' ? bindTap('nav.search', { onTrigger: () => {} }) : bindNav(routes.search, { replace: true }))}
         className="flex flex-col items-center gap-1.5 w-16 group transition-colors"
       >
         <IcTabSearch size={32} strokeWidth={dimens.icStrokeWidth} color={isSearchRoute ? 'white' : '#b3b3b3'} />
@@ -140,7 +141,7 @@ const BottomTabBar: React.FC = () => {
       </button>
 
       <button
-        {...(location.pathname === '/library' ? bindTap('tab.library', { onTrigger: () => {} }) : bindTap('tab.library'))}
+        {...(location.pathname === '/library' ? bindTap('nav.library', { onTrigger: () => {} }) : bindNav(routes.library, { replace: true }))}
         className="flex flex-col items-center gap-1.5 w-16 group transition-colors"
       >
         <IcTabLibrary size={32} strokeWidth={dimens.icStrokeWidth} color={location.pathname === '/library' ? 'white' : '#b3b3b3'} />
@@ -150,7 +151,7 @@ const BottomTabBar: React.FC = () => {
       </button>
 
       <button
-        {...(location.pathname === '/premium' ? bindTap('tab.premium', { onTrigger: () => {} }) : bindTap('tab.premium'))}
+        {...(location.pathname === '/premium' ? bindTap('nav.premium', { onTrigger: () => {} }) : bindNav(routes.premium, { replace: true }))}
         className="flex flex-col items-center gap-1.5 w-16 group transition-colors"
       >
         <SpotifyLogoIcon size={32} fill={location.pathname === '/premium' ? 'white' : '#b3b3b3'} />
@@ -162,7 +163,7 @@ const BottomTabBar: React.FC = () => {
       <button
         {...(isCreate
           ? bindBack()
-          : bindTap('create.open'))}
+          : bindNav(routes.create, { search: { view: 'menu' } }))}
         className="flex flex-col items-center justify-center w-16 group transition-colors"
       >
         {isCreate ? (
@@ -180,10 +181,15 @@ const BottomTabBar: React.FC = () => {
   );
 };
 
-const Layout: React.FC = () => {
+/**
+ * Main tabs stay mounted here (shown or hidden by path, the create sheet over the
+ * last tab); every other page is a resident instance in `children`, an
+ * ActivityRouteHost whose tab entries render nothing.
+ */
+const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { bindTap, bindBack, back } = useSpotifyGestures();
+  const { bindTap, bindBack, back, bindNav } = useSpotifyGestures();
   const mainTabs = ['/', '/search', '/library', '/premium'];
   const isCreate = location.pathname === '/create';
   const isMainTab = [...mainTabs, '/create'].includes(location.pathname);
@@ -234,9 +240,9 @@ const Layout: React.FC = () => {
       {/* Create overlay - rendered on top of the current tab */}
       {isCreate && searchParams.get('view') !== 'naming' && <CreatePage />}
 
-      {!isMainTab && <Outlet />}
+      <div style={{ display: isMainTab ? 'none' : 'block', height: '100%' }}>{children}</div>
 
-      {/* Naming page renders as full-screen overlay via Outlet when on /create?view=naming */}
+      {/* Naming page renders as a full-screen overlay when on /create?view=naming */}
       {isCreate && searchParams.get('view') === 'naming' && <CreatePage />}
 
       {!isPlayerPage && <LikedToastBanner />}
@@ -250,11 +256,11 @@ const Layout: React.FC = () => {
         isOpen={isSidebarOpen}
         onClose={() => back()}
         backdropProps={bindBack({ stopPropagation: true })}
-        profileOpenProps={bindTap('profile.open')}
-        addAccountProps={bindTap('auth.loginLanding.open')}
-        whatsNewOpenProps={bindTap('whatsNew.open')}
-        historyOpenProps={bindTap('history.open')}
-        settingsOpenProps={bindTap('settings.open')}
+        profileOpenProps={bindNav(routes.profile, { replace: true })}
+        addAccountProps={bindNav(routes.loginLanding, { replace: true })}
+        whatsNewOpenProps={bindNav(routes.newReleases, { replace: true })}
+        historyOpenProps={bindNav(routes.history, { replace: true })}
+        settingsOpenProps={bindNav(routes.settings, { replace: true })}
       />
     </div>
   );
@@ -282,17 +288,19 @@ export const SpotifyApp: React.FC = () => {
       <div className="h-full w-full" style={cssVars as React.CSSProperties}>
         <MemoryRouter initialEntries={['/?tab=all']}>
           <NavigationHandler />
-          <Routes>
-            <Route path="/" element={<Layout />}>
-              <Route index element={<HomePage />} />
+          <Layout>
+            {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost.
+                Main tabs and the create sheet are drawn by Layout: their entries render nothing here. */}
+            <ActivityRouteHost>
+              <Route index element={null} />
               <Route path="playlist/:id" element={<PlaylistPage />} />
-              <Route path="search" element={<SearchPage />} />
+              <Route path="search" element={null} />
               <Route path="search/input" element={<SearchInputPage />} />
               <Route path="video/:id" element={<ShortVideoPage />} />
               <Route path="category/:id" element={<CategoryPage />} />
-              <Route path="library" element={<LibraryPage />} />
-              <Route path="premium" element={<PremiumPage />} />
-              <Route path="create" element={<CreatePage />} />
+              <Route path="library" element={null} />
+              <Route path="premium" element={null} />
+              <Route path="create" element={null} />
               <Route path="artist/:name" element={<ArtistPage />} />
               <Route path="liked-songs" element={<LikedSongsPage />} />
               <Route path="premium/payment" element={<PaymentPage />} />
@@ -319,8 +327,8 @@ export const SpotifyApp: React.FC = () => {
               <Route path="signup/finish" element={<CreateNamePage />} />
               <Route path="signup/artists" element={<ChooseArtistsPage />} />
               <Route path="signup/complete" element={<SignupCompletePage />} />
-            </Route>
-          </Routes>
+            </ActivityRouteHost>
+          </Layout>
         </MemoryRouter>
       </div>
     );

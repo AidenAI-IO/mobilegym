@@ -1,33 +1,25 @@
 import { useRedBookStrings } from '../hooks/useRedBookStrings';
-import React, { useMemo } from 'react';
+import React from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { IcNavBack } from '../res/icons';
 const ChevronLeft = IcNavBack;
 import { useRedBookStore } from '../state';
-import { useRedBookView } from '../data/view';
+import { useRedBookUsers } from '../data/view';
 import { useShallow } from 'zustand/react/shallow';
 import { useRedBookGestures } from '../hooks/useRedBookGestures';
+import { routes } from '../routes';
+import { QueryErrorState } from '../components/QueryErrorState';
 export const FollowListPage: React.FC = () => {
   const s = useRedBookStrings();
   const [searchParams] = useSearchParams();
   const type = searchParams.get('type'); // 0 = fans, 1 = following
   const title = type === '1' ? s.following : s.followers;
   const { user, followUser } = useRedBookStore(useShallow(s => ({ user: s.user, followUser: s.followUser })));
-  const view = useRedBookView();
-  const { bindTap, bindBack } = useRedBookGestures();
+  const { bindNav, bindBack } = useRedBookGestures();
 
-  // Filter users based on type
-  const userList = useMemo(() => {
-      const users = view.userIds.map(id => view.usersById[id]).filter(Boolean);
-      if (type === '1') {
-          const set = new Set(user.followingIds || []);
-          return users.filter(u => set.has(u.id));
-      } else {
-          // Followers
-          const set = new Set(user.followerIds || []);
-          return users.filter(u => set.has(u.id));
-      }
-  }, [type, view.usersById, view.userIds, user.followingIds, user.followerIds]);
+  // 1 = following, otherwise followers; canonical user order like before.
+  const ids = (type === '1' ? user.followingIds : user.followerIds) || [];
+  const { users: userList, error: usersError, retry: retryUsers } = useRedBookUsers(ids);
 
   return (
     <div className="h-full flex flex-col bg-app-surface">
@@ -55,7 +47,7 @@ export const FollowListPage: React.FC = () => {
                   <div
                     key={item.id}
                     className="flex items-center justify-between px-4 py-3 active:bg-gray-50 cursor-pointer"
-                    {...bindTap('user.open', { params: { userId: item.id } })}
+                    {...bindNav(routes.user, { params: { userId: item.id } })}
                   >
                       <div className="flex items-center gap-3 flex-1 overflow-hidden">
                           <div className="w-10 h-10 rounded-full bg-gray-200 flex-shrink-0 overflow-hidden">
@@ -88,6 +80,8 @@ export const FollowListPage: React.FC = () => {
                     );
                   })()
               ))
+          ) : usersError ? (
+             <QueryErrorState onRetry={retryUsers} />
           ) : (
              <div className="flex flex-col items-center justify-center pt-20 text-app-text-muted">
                  <span>{s.none}{title}</span>

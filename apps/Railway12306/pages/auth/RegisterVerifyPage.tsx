@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
+import { routes } from '../../routes';
 import { useRailwayStore } from '../../state';
 import { useRailwayGestures } from '../../hooks/useRailwayGestures';
 import { IcNavBack } from '../../res/icons';
 import SmsGateway from '@/os/SmsGateway';
+import { digits, nextStream } from '../../../../os/RandomService';
 
 export interface RegisterFormState {
   username: string;
@@ -15,7 +17,7 @@ export interface RegisterFormState {
 }
 
 const RegisterVerifyPage: React.FC = () => {
-  const { back, bindBack } = useRailwayGestures();
+  const { back, bindBack, bindTap, nav } = useRailwayGestures();
   const registerAccount = useRailwayStore(s => s.registerAccount);
   const location = useLocation();
   const formData = (location.state as RegisterFormState | undefined) ?? {
@@ -23,12 +25,18 @@ const RegisterVerifyPage: React.FC = () => {
   };
 
   const verifyCode = useMemo(
-    () => Array.from({ length: 6 }, () => Math.floor(Math.random() * 10)).join(''),
+    () => digits(nextStream('railway12306.registerCode'), 6),
     [],
   );
 
   const [inputCode, setInputCode] = useState('');
-  const [dialogMsg, setDialogMsg] = useState<string | null>(null);
+  const [dialogMsg, setDialogMessage] = useState<string | null>(null);
+  // The error dialog lives in the URL (?dialog=error, the form kept in state): system back closes it.
+  const errorOpen = new URLSearchParams(location.search).get('dialog') === 'error';
+  const setDialogMsg = (msg: string) => {
+    setDialogMessage(msg);
+    nav.push(routes.authRegisterVerify, {}, { search: { dialog: 'error' }, state: location.state });
+  };
   const [smsSent, setSmsSent] = useState(false);
   const codeRef = useRef(verifyCode);
   codeRef.current = verifyCode;
@@ -65,7 +73,7 @@ const RegisterVerifyPage: React.FC = () => {
     );
   }, []);
 
-  const handleComplete = () => {
+  const handleComplete = async () => {
     if (!smsSent) {
       setDialogMsg('请先发送注册短信!');
       return;
@@ -74,7 +82,7 @@ const RegisterVerifyPage: React.FC = () => {
       setDialogMsg('验证码错误，请重新输入!');
       return;
     }
-    const res = registerAccount({
+    const res = await registerAccount({
       username: formData.username,
       password: formData.password,
       name: formData.name,
@@ -119,7 +127,7 @@ const RegisterVerifyPage: React.FC = () => {
 
         {/* Send SMS link */}
         <div className="flex justify-end mb-6">
-          <button className="text-app-primary text-[14px]" onClick={handleSendSms}>
+          <button className="text-app-primary text-[14px]" {...bindTap({ kind: 'action', id: 'railway.register.verify.sendSms' }, { onTrigger: handleSendSms })}>
             发送注册短信
           </button>
         </div>
@@ -140,7 +148,7 @@ const RegisterVerifyPage: React.FC = () => {
         <div className="mt-6">
           <button
             className="w-full h-11 rounded bg-app-primary text-white font-medium text-[16px] active:opacity-80"
-            onClick={handleComplete}
+            {...bindTap({ kind: 'action', id: 'railway.register.verify.complete' }, { onTrigger: handleComplete })}
           >
             完成注册
           </button>
@@ -148,7 +156,7 @@ const RegisterVerifyPage: React.FC = () => {
       </div>
 
       {/* Error dialog */}
-      {dialogMsg && (
+      {errorOpen && dialogMsg && (
         <div className="fixed inset-0 z-[120] bg-black/45 flex items-center justify-center px-10">
           <div className="bg-white rounded-xl w-full max-w-[280px] overflow-hidden">
             <div className="px-5 pt-5 pb-4 text-center">
@@ -157,7 +165,7 @@ const RegisterVerifyPage: React.FC = () => {
             </div>
             <button
               className="w-full py-3 text-[16px] text-white font-medium bg-[#4B9AFF] rounded-b-xl"
-              onClick={() => setDialogMsg(null)}
+              {...bindBack()}
             >
               确定
             </button>

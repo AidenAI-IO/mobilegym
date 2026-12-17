@@ -2,13 +2,23 @@ import { getAllAppStates } from './AppStateRegistry';
 import type { AppId } from './types';
 import type { OSNotificationSnapshot, SystemShadeSnapshot } from './types';
 import { mutateOsState, useOsStateStore } from './OsStateStore';
-import { snapshotOsStores, snapshotProviders, patchProviders } from './createOsStore';
+import {
+  snapshotOsStores,
+  snapshotProviders,
+  patchProviders,
+  type ProviderPatchTask,
+} from './createOsStore';
+import { mergeIntoDraft } from './utils/statePatch';
 import ContentResolver from './ContentResolver';
 import { BatteryManager } from './managers/BatteryManager';
 import { ConnectivityManager } from './managers/ConnectivityManager';
 import { AudioManager } from './managers/AudioManager';
 import { DisplayManager } from './managers/DisplayManager';
-import { snapshotFileSystem } from './FileSystemService';
+import {
+  restoreFileSystemSnapshot,
+  snapshotFileSystem,
+  type FileSystemSnapshot,
+} from './FileSystemService';
 import {
   routeSetPreference,
   subscribePreferenceChanges,
@@ -16,6 +26,8 @@ import {
   getEffectiveTelephony,
   setBuildOverrides,
   setTelephonyOverrides,
+  snapshotScenarioOverrides,
+  restoreScenarioOverrides,
   type DeviceSetOptions,
   type DeviceSettingValue,
 } from './managers/registry';
@@ -41,60 +53,6 @@ const EXCLUDED_SERVICE_KEYS = new Set([
   'notifications',
   'clipboard',
 ]);
-
-const ARRAY_MATCH_RE = /^(\w+)\[(\w+)=(.+)\]$/;
-const ARRAY_PUSH_RE = /^(\w+)\[\]$/;
-
-function mergeIntoDraft(target: any, source: any): void {
-  if (!source || typeof source !== 'object') return;
-  Object.entries(source).forEach(([key, value]) => {
-    // arr[field=value] — update or delete matched array elements
-    const matchM = key.match(ARRAY_MATCH_RE);
-    if (matchM) {
-      const [, arrKey, matchField, matchVal] = matchM;
-      const arr = target[arrKey];
-      if (Array.isArray(arr)) {
-        if (value === null || value === undefined) {
-          target[arrKey] = arr.filter(
-            (item: any) => !(item && typeof item === 'object' && String(item[matchField]) === matchVal)
-          );
-        } else {
-          target[arrKey] = arr.map((item: any) => {
-            if (item && typeof item === 'object' && String(item[matchField]) === matchVal) {
-              const patched = { ...item };
-              mergeIntoDraft(patched, value);
-              return patched;
-            }
-            return item;
-          });
-        }
-      }
-      return;
-    }
-
-    // arr[] — append element(s)
-    const pushM = key.match(ARRAY_PUSH_RE);
-    if (pushM) {
-      const arrKey = pushM[1];
-      const existing = Array.isArray(target[arrKey]) ? target[arrKey] : [];
-      target[arrKey] = Array.isArray(value) ? [...existing, ...value] : [...existing, value];
-      return;
-    }
-
-    if (Array.isArray(value)) {
-      target[key] = structuredClone(value);
-      return;
-    }
-    if (value && typeof value === 'object') {
-      if (!target[key] || typeof target[key] !== 'object' || Array.isArray(target[key])) {
-        target[key] = {};
-      }
-      mergeIntoDraft(target[key], value);
-      return;
-    }
-    target[key] = value;
-  });
-}
 
 let osDataRevision = 0;
 const osDataListeners = new Set<() => void>();
@@ -221,8 +179,50 @@ function applyHardwarePatch(patch: Record<string, any>): void {
   if (hwRest) mutateOsState((s) => { mergeIntoDraft(s.hardware, hwRest); });
 }
 
-export function applyOsStatePatch(osPatch: Record<string, any>, options?: DeviceSetOptions): void {
-  if (!osPatch || typeof osPatch !== 'object') return;
+export interface OsAsyncPatchTask {
+  name: string;
+  promise: Promise<void>;
+  rollback: () => Promise<void>;
+}
+
+export interface OsPatchHandle {
+  pending: Promise<void>[];
+  providerTasks: ProviderPatchTask[];
+  asyncTasks: OsAsyncPatchTask[];
+  rollbackSync: () => void;
+}
+
+export interface OsPatchRollbackContext {
+  prevFileSystem?: FileSystemSnapshot | null;
+}
+
+/**
+ * Apply an `os` patch and return rollback handles so a multi-target
+ * `__SIM__.setState` can restore prior OS + provider + fileSystem state if
+ * another target fails.
+ */
+export function applyOsStatePatchWithRollback(
+  osPatch: Record<string, any>,
+  options?: DeviceSetOptions,
+  rollbackContext?: OsPatchRollbackContext,
+): OsPatchHandle {
+  if (!osPatch || typeof osPatch !== 'object') {
+    return { pending: [], providerTasks: [], asyncTasks: [], rollbackSync: () => {} };
+  }
+  const prevState = useOsStateStore.getState();
+  const prevOsSnapshot = structuredClone({
+    settings: prevState.settings,
+    hardware: prevState.hardware,
+    permissions: prevState.permissions,
+    preferences: prevState.preferences,
+  });
+  const prevOverrides = snapshotScenarioOverrides();
+
+  let rollbackSyncProviders: () => string[] = () => [];
+  const pending: Promise<void>[] = [];
+  let providerTasks: ProviderPatchTask[] = [];
+  const asyncTasks: OsAsyncPatchTask[] = [];
+
   if (osPatch.build && typeof osPatch.build === 'object') {
     setBuildOverrides(osPatch.build);
   }
@@ -246,11 +246,50 @@ export function applyOsStatePatch(osPatch: Record<string, any>, options?: Device
     });
   }
   if (osPatch.providers && typeof osPatch.providers === 'object') {
-    const patchedNames = patchProviders(osPatch.providers as Record<string, any>, true);
-    for (const name of patchedNames) {
+    const result = patchProviders(osPatch.providers as Record<string, any>, true);
+    for (const name of result.patched) {
       try { ContentResolver.notifyChange(`content://${name}`); } catch { /* noop */ }
     }
+    pending.push(...result.pending);
+    providerTasks = result.tasks;
+    asyncTasks.push(...result.tasks);
+    rollbackSyncProviders = result.rollbackSync;
   }
+  if (osPatch.fileSystem && typeof osPatch.fileSystem === 'object') {
+    const prevFs = rollbackContext?.prevFileSystem ?? null;
+    const fsPromise = restoreFileSystemSnapshot(osPatch.fileSystem as Record<string, unknown>);
+    pending.push(fsPromise);
+    asyncTasks.push({
+      name: 'fileSystem',
+      promise: fsPromise,
+      rollback: async () => {
+        if (prevFs) {
+          await restoreFileSystemSnapshot(prevFs as unknown as Record<string, unknown>);
+        }
+      },
+    });
+  }
+
+  return {
+    pending,
+    providerTasks,
+    asyncTasks,
+    rollbackSync: () => {
+      useOsStateStore.setState(structuredClone(prevOsSnapshot));
+      restoreScenarioOverrides(prevOverrides);
+      for (const name of rollbackSyncProviders()) {
+        try { ContentResolver.notifyChange(`content://${name}`); } catch { /* noop */ }
+      }
+    },
+  };
+}
+
+/**
+ * Apply an `os` patch. Everything applies at once except providers kept in the
+ * device session: the returned promises resolve once the session holds them.
+ */
+export function applyOsStatePatch(osPatch: Record<string, any>, options?: DeviceSetOptions): Promise<void>[] {
+  return applyOsStatePatchWithRollback(osPatch, options).pending;
 }
 
 export function buildSimState(runtime: RuntimeSnapshot): { os: Record<string, unknown>; apps: Record<string, unknown> } {

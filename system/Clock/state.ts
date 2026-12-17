@@ -7,11 +7,12 @@ import BroadcastBus, {
   ACTION_TIME_SET,
   ACTION_TIME_TICK,
 } from '../../os/BroadcastBus';
-import { createAppStoreWithActions, memoSelector, registerStateAdapter } from '../../os/createAppStore';
+import { memoSelector, registerStateAdapter } from '../../os/appStoreRegistry';
+import { createDeviceAppStore } from '../../os/device/deviceStore';
 import * as TimeService from '../../os/TimeService';
 import { CLOCK_CONFIG } from './data';
 import type { Alarm, WorldCity } from './types';
-import { getNextTrigger } from './utils';
+import { alarmWeekdayMask, getAlarmTime, getNextTrigger } from './utils';
 
 // ---- Types ----
 
@@ -44,10 +45,13 @@ const initialState: ClockState = {
   selectedCityIds: CLOCK_CONFIG.selectedCityIds,
 };
 
-export const useClockStore = createAppStoreWithActions<ClockState, ClockActions>(
+// State lives in the device server session (device/stateOnly.ts); the actions
+// below run here as before and every write is saved there.
+export const useClockStore = createDeviceAppStore<ClockState, ClockActions>(
   'clock',
   initialState,
-  (set, get) => ({
+  { localKeys: [], syncSetState: true },
+  (_device, set, get) => ({
     setAlarms: (updater) => {
       set(state => ({
         alarms: typeof updater === 'function' ? updater(state.alarms) : updater,
@@ -131,24 +135,27 @@ function alarmRepeatToMode(repeat: Alarm['repeat']): AlarmRepeatMode {
   }
 }
 
-function alarmToAlarmClockInfo(alarm: Alarm): AlarmClockInfo {
+function alarmToAlarmClockInfo(alarm: Alarm, triggerAtMs: number): AlarmClockInfo {
   return {
     id: alarm.id,
     ownerPackage: CLOCK_PACKAGE_NAME,
-    hour: alarm.hour,
-    minute: alarm.minute,
+    ...getAlarmTime(alarm, triggerAtMs),
     label: alarm.note ?? '',
     repeat: alarmRepeatToMode(alarm.repeat),
-    triggerAtMs: getNextTrigger(alarm, TimeService.getDate()),
+    ...(alarm.repeat === 'custom' ? { daysOfWeekMask: alarmWeekdayMask(alarm.daysOfWeek) } : {}),
+    triggerAtMs,
   };
 }
 
 function publishAlarmsToManager(alarms: Alarm[]): void {
-  const enabled = alarms.filter((a) => a.enabled);
-  AlarmManagerService.setAlarmClocksFor(
-    CLOCK_PACKAGE_NAME,
-    enabled.map(alarmToAlarmClockInfo),
-  );
+  const now = TimeService.getDate();
+  const published: AlarmClockInfo[] = [];
+  for (const alarm of alarms) {
+    if (!alarm.enabled) continue;
+    const triggerAtMs = getNextTrigger(alarm, now);
+    if (triggerAtMs !== null) published.push(alarmToAlarmClockInfo(alarm, triggerAtMs));
+  }
+  AlarmManagerService.setAlarmClocksFor(CLOCK_PACKAGE_NAME, published);
 }
 
 function republishCurrentAlarms(): void {

@@ -1,6 +1,6 @@
 import { useParams } from 'react-router-dom';
 import { findScrollLabItem, SCROLL_LAB_ITEM_COUNT } from '../data';
-import { useScrollLabGestures } from '../hooks/useScrollLabGestures';
+import { useNavGestures } from '@/os/navigation';
 import { useScrollLabStore } from '../state';
 import { IcBack } from '../res/icons';
 import { strings } from '../res/strings';
@@ -15,7 +15,7 @@ export function ScrollLabDetailPage() {
   const { itemId = '' } = useParams<{ itemId: string }>();
   const item = findScrollLabItem(itemId);
   const selectedItemId = useScrollLabStore((state) => state.selectedItemId);
-  const { bindBack } = useScrollLabGestures();
+  const { bindBack } = useNavGestures();
 
   return (
     <div

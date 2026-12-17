@@ -1,12 +1,13 @@
 import type { MediaItem } from '../types';
 import ContentProvider from '../ContentProvider';
 import ContentResolver from '../ContentResolver';
-import { createOsStore } from '../createOsStore';
+import { createProviderStore } from './providerStore';
 import type { ContentUri, ContentValues, Cursor } from '../types/content';
 import * as MediaService from '../MediaService';
 import BroadcastBus, { ACTION_MEDIA_SCANNER_SCAN_FILE } from '../BroadcastBus';
 import { now as timeNow } from '../TimeService';
 import mediaDefaults from './defaults/media.json';
+import { base36, nextStream } from '../RandomService';
 
 export interface MediaProviderState {
   favorites: string[];
@@ -33,22 +34,15 @@ function withFavorite(items: MediaItem[], favorites: Set<string>): Array<MediaIt
 }
 
 function genMediaId(): string {
-  return `media_${timeNow()}_${Math.random().toString(36).slice(2, 8)}`;
+  return `media_${timeNow()}_${base36(nextStream('media.id'), 6)}`;
 }
 
 const defaultState: MediaProviderState = {
   favorites: structuredClone((mediaDefaults as { favorites?: string[] }).favorites ?? []) as string[],
 };
 
-export const useMediaProviderStore = createOsStore<MediaProviderState>(
-  'provider.media',
-  defaultState,
-  {
-    persistName: 'provider_media',
-    registerToServiceRegistry: false,
-    registerToProviderRegistry: true,
-  },
-);
+// Kept in the device session (see providerStore.ts), not in localStorage.
+export const useMediaProviderStore = createProviderStore<MediaProviderState>('media', defaultState);
 
 export class MediaProvider extends ContentProvider {
   query(uri: ContentUri, _projection?: string[]): Cursor<any> {

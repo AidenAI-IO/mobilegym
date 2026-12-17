@@ -30,8 +30,9 @@ https://github.com/user-attachments/assets/73bad0c9-7f55-42a2-8e4e-30149b4dfb33
 
 ## 📰 News
 
+- **`2026-11-23`** 🚀 `v0.2.0` + `data-v0.2.0` — shared **device server** architecture (`device/`), Fragment-like back stacks (`ActivityRouteHost`), updated default device chrome, mirrored offline X & Reddit media (`data-v0.2.0`), and task/judge alignments. See [`CHANGELOG.md`](CHANGELOG.md).
 - **`2026-08-21`** 🎉 Our paper has been accepted to the **EMNLP 2026 Main Conference**.
-- **`2026-06-27`** 🚀 `v0.1.0` released — our first stable release, now shipping the **online RL training code** ([`mobilegym-rl/`](mobilegym-rl)). Recommended version for running experiments.
+- **`2026-06-27`** 🚀 `v0.1.0` released — our first stable release, shipping the **online RL training code** ([`mobilegym-rl/`](mobilegym-rl)).
 - **`2026-05`** 🎉 Code and benchmark released.
 - **`2026-05`** 📄 Paper preprint on arXiv → [arxiv.org/abs/2605.26114](https://arxiv.org/abs/2605.26114).
 - **`2026-04`** 🧪 9-agent leaderboard published; **Gemini 3.1 Pro** tops at **58.8 % SR**.
@@ -85,7 +86,7 @@ The result is **one environment** that powers both **trustworthy evaluation** an
 - 🏗️ **Modular by design.** New apps drop in through a manifest contract — no edits to the OS or benchmark layers. Same for new tasks, agents, judges and reward functions.
 - 🧪 **Sim-to-Real validated.** 95.1 % of the simulation-side training gain transfers to a real Redmi Note 12 Turbo. Behavioural fidelity, not pixel fidelity.
 - 📝 **AnswerSheet protocol.** Free-text query answers are dead — agents fill structured forms with declared field types, so chain-of-thought leakage can't game the metric.
-- 🧱 **Declarative navigation.** Every screen, transition and action of every app is a finite-state machine spec. Driveable by static analysis, BFS, trajectory search — and reused by both the runtime and the task-authoring tools.
+- 🧱 **Typed routes & explorable navigation.** Every app declares its pages and URL-driven UI states in `routes.ts`, binds controls with typed gesture hooks (`bindNav` / `bindBack` / `bindTap`), and can be explored at runtime with `scripts/explore_nav_graph.py` to build and diff navigation graphs.
 
 ## 📊 Leaderboard — MobileGym-Bench (256 test tasks)
 
@@ -152,10 +153,13 @@ npm install
 pip install -r bench_env/requirements.txt
 playwright install chromium
 
-# Companion dataset (~1.9 GB: synthetic Bilibili / RedNote / eBay / Spotify / Maps / themes / wallpapers)
-curl -L -o mobilegym-data.tar.gz \
-  https://github.com/Purewhiter/mobilegym/releases/download/data-v0.1.0/mobilegym-data-v0.1.0.tar.gz
-tar -xzf mobilegym-data.tar.gz && rm mobilegym-data.tar.gz
+# Companion dataset (data-v0.2.0, ~3.04 GB total across two archives:
+#   core ~1.99 GB: Bilibili / RedNote / eBay / Spotify / Maps / Weather / Reading / IME / themes / wallpapers
+#   social ~1.05 GB: mirrored X & Reddit media)
+curl -LO https://github.com/Purewhiter/mobilegym/releases/download/data-v0.2.0/mobilegym-data-v0.2.0-core.tar.gz
+curl -LO https://github.com/Purewhiter/mobilegym/releases/download/data-v0.2.0/mobilegym-data-v0.2.0-social.tar.gz
+tar -xzf mobilegym-data-v0.2.0-core.tar.gz && tar -xzf mobilegym-data-v0.2.0-social.tar.gz
+rm mobilegym-data-v0.2.0-core.tar.gz mobilegym-data-v0.2.0-social.tar.gz
 ```
 
 > Requires **Node ≥ 22** and **Python ≥ 3.11**. Conda env recommended.
@@ -169,22 +173,22 @@ Simulator keys are recommended for the richest local experience, but optional fo
 
 Pick the right serving mode for what you're doing:
 
-| Use case                                   | Command                                                 | URL                        |
-| :----------------------------------------- | :------------------------------------------------------ | :------------------------- |
-| 🖐️ Explore / develop by hand             | `npm run dev`                                         | `http://localhost:3000`  |
-| 🤖 Single-agent evaluation (≤ 8 parallel) | `npm run build && npm run preview -- --port 4173`     | `http://localhost:4173`  |
-| 🚀 Heavy benchmark / RL (≥ 8 parallel)    | `./scripts/server/start_nginx_gateway.sh` (see below) | `https://localhost:4180` |
+| Use case                                   | Command                                                 | URL                                                 |
+| :----------------------------------------- | :------------------------------------------------------ | :-------------------------------------------------- |
+| 🖐️ Explore / develop by hand             | `npm run dev`                                         | `http://localhost:3000`                           |
+| 🤖 Single-agent evaluation (≤ 8 parallel) | `npm run build && npm run preview -- --port 4173`     | `http://localhost:4173`                           |
+| 🚀 Heavy benchmark / RL (≥ 8 parallel)    | `./scripts/server/start_nginx_gateway.sh` (see below) | `http://127.0.0.1:4182` / `https://localhost:4180` |
 
-> 🚀 **Heavy benchmark / RL — the nginx gateway.** `npm run preview` is still single-process and tops out around 8 parallel rollouts. For more, the repo ships a one-shot script that builds `dist/`, generates a self-signed cert, and starts nginx (HTTP/2, 8 workers) + an API gateway:
+> 🚀 **Heavy benchmark / RL — the nginx gateway.** `npm run preview` is still single-process and tops out around 8 parallel rollouts. For more, the repo ships a one-shot script that generates a self-signed cert and starts nginx (8 workers, plain HTTP on loopback `127.0.0.1:4182` + HTTP/2 TLS on `:4180`) + the API gateway + sharded device-server workers (`DEVICE_WORKERS`, default 2):
 >
 > ```bash
 > conda install -c conda-forge nginx                # one-time, if not already installed
 > npm run build
-> ./scripts/server/start_nginx_gateway.sh           # → https://localhost:4180
+> ./scripts/server/start_nginx_gateway.sh           # → http://127.0.0.1:4182 & https://localhost:4180
 > # stop with: ./scripts/server/start_nginx_gateway.sh stop
 > ```
 >
-> Pass `--env-url https://localhost:4180` in benchmark commands. `bench_env` already sets `ignore_https_errors`, so self-signed certs work out of the box.
+> For runs on the same machine, pass `--env-url http://127.0.0.1:4182` (plain HTTP keeps Chromium's HTTP cache enabled, avoiding full bundle re-downloads under a self-signed cert). From another machine, pass `--env-url https://<host>:4180` (`bench_env` sets `ignore_https_errors` automatically).
 
 ### 3. Talk to an agent in plain language
 
@@ -228,7 +232,7 @@ python -m bench_env.run --split test --parallel 8 \
 python -m bench_env.run --split test \
   --parallel 128 --processes 16 --browsers 16 --isolation pages \
   --headless \
-  --env-url https://localhost:4180 \
+  --env-url http://127.0.0.1:4182 \
   --agent autoglm --model-name autoglm-phone-9b
 ```
 
@@ -255,7 +259,7 @@ Online RL training code lives in [`mobilegym-rl/`](mobilegym-rl), see [`mobilegy
 | WeChat (微信)         | Alipay (支付宝)       | Bilibili (哔哩哔哩)       | 12306 (铁路 12306)         |
 | RedNote (小红书)      | eBay                  | Spotify                   | Maps                       |
 | X (Twitter)           |                       | WeChat Reading (微信读书) | Tencent Meeting (腾讯会议) |
-| Reddit                |                       |                           |                            |
+| Reddit                |                       |                           | Weather (天气)             |
 
 ### System apps
 
@@ -285,7 +289,7 @@ MobileGym is a three-layer stack — and each layer has a clean contract with th
                                    │  (screenshots out, actions in)
 ┌──────────────────────────────────┴─────────────────────────────────┐
 │ 📱 Apps Layer  (apps/<Name>, system/<Name>)                        │
-│    • manifest · MemoryRouter · declarative navigation FSM          │
+│    • manifest · MemoryRouter · routes.ts + ActivityRouteHost       │
 │    • layered state (world data + runtime overlay)                  │
 └──────────────────────────────────┬─────────────────────────────────┘
                                    │  IntentResolver · BackDispatcher
@@ -335,8 +339,7 @@ Point your coding agent at this repo — [AGENTS.md](AGENTS.md) already explains
 apps/MyApp/
 ├── manifest.ts                    # ⭐ identity, icon, theme, intent filters
 ├── MyAppApp.tsx                   # ⭐ entry component (must export default)
-├── navigation.declaration.ts      # ⭐ FSM: routes + transitions + actions
-├── navigation.ts                  # go() / back() with popTo
+├── routes.ts                      # ⭐ route table: pages + URL UI states
 ├── res/                           # colors / strings / dimens / icons
 ├── pages/, components/, context/, hooks/
 └── data/
@@ -366,6 +369,7 @@ Point your coding agent at this repo — [AGENTS.md](AGENTS.md) already mandates
 | Architecture overview (3-layer narrative)                            | [docs/platform/architecture.md](docs/platform/architecture.md)                             |
 | App module contract (how an app integrates with the OS)              | [docs/platform/app/module-contract.md](docs/platform/app/module-contract.md)               |
 | State & data model                                                   | [docs/platform/state/model.md](docs/platform/state/model.md)                               |
+| Device server (sessions, catalogs, virtual FS, `DeviceView`)         | [docs/platform/state/device-server.md](docs/platform/state/device-server.md)               |
 | Task authoring                                                       | [bench_env/docs/task/TASK_AUTHORING_GUIDE.md](bench_env/docs/task/TASK_AUTHORING_GUIDE.md) |
 | Task code spec                                                       | [bench_env/docs/task/TASK_CODE_SPEC.md](bench_env/docs/task/TASK_CODE_SPEC.md)             |
 | Test the judge you wrote                                             | [bench_env/docs/task/TASK_TESTING_GUIDE.md](bench_env/docs/task/TASK_TESTING_GUIDE.md)     |
@@ -384,6 +388,7 @@ mobilegym/
 ├── os/                 # OS-level mechanisms (SystemShell, TaskManager, services, managers)
 ├── apps/               # User-facing daily apps (WeChat, Alipay, Bilibili, …)
 ├── system/             # System apps (Settings, Contacts, AnswerSheet, …)
+├── device/             # Shared device server (per-session state, catalogs, virtual FS, blobs)
 ├── bench_env/          # Benchmark & RL environment (Python + Playwright)
 │   ├── task/           # task templates, organized by suite
 │   ├── agent/          # Adapters: autoglm, uitars, venus, gui_owl, generic, …
@@ -391,10 +396,9 @@ mobilegym/
 │   ├── runner/         # Eval orchestration (parallel, pass@k, retries)
 │   └── splits/         # test / train / payment / high_risk lists
 ├── mobilegym-rl/       # Online RL training pipeline (vendored rLLM + verl + model gateway)
-├── scripts/            # Nav-artifact generation, lint, schema dump, IME builder
+├── scripts/            # Runtime nav-graph explorer, lint, schema dump, server & IME scripts
 ├── docs/               # Specs and design docs
-├── paper/              # LaTeX source + figures (this paper)
-├── public/             # Generated nav graphs, action tasks, viewer
+├── public/             # Static assets (virtual sdcard seed, IME pinyin dict, icons, run explorer)
 └── mobilegym-data/     # Replaceable default app data (synthetic + sanitized)
 ```
 
@@ -405,7 +409,7 @@ mobilegym/
 MobileGym uses **two licenses** by design — please read both before redistributing.
 
 - 🛠️ **Code** → [`LICENSE`](LICENSE) — **Apache License 2.0**.
-  Core MobileGym source files (`os/`, `apps/`, `system/`, `bench_env/`, `scripts/`, `docs/`).
+  Core MobileGym source files (`os/`, `apps/`, `system/`, `device/`, `bench_env/`, `scripts/`, `docs/`).
 - 🧪 **Training code** → [`mobilegym-rl/LICENSE`](mobilegym-rl/LICENSE) — **Apache License 2.0**.
   Online RL pipeline under `mobilegym-rl/`; vendored third-party components retain their upstream notices / licenses where provided.
 - 📚 **Data & content** → [`LICENSE-DATA`](LICENSE-DATA) — **CC BY-NC 4.0**.

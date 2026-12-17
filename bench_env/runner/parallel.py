@@ -3,6 +3,7 @@
 import asyncio
 from typing import Any, Callable, Optional
 
+from bench_env.env import device_view
 from bench_env.runner.base import BaseRunner, EpisodeResult, Evaluator, RunnerConfig
 from bench_env.logger import add_log_file, get_logger
 
@@ -67,6 +68,10 @@ class ParallelRunner(BaseRunner):
             num_browsers=config.num_browsers,
             headless=config.headless, proxy=config.proxy, coord_space=config.coord_space,
             delay_after_action=config.delay_after_action,
+            settle=config.settle,
+            env_seed=config.env_seed if config.env_seed is not None else config.sample_seed,
+            sim_time=factory.resolve_sim_time(config),
+            capture_screenshots=factory.should_capture_screenshots(config),
             verbose=verbose,
         )
 
@@ -285,9 +290,8 @@ class ParallelRunner(BaseRunner):
                     return
                 
                 task, trial_id, is_trial_0 = item
-                env.set_current_task(f"{task.id}#t{trial_id}")
-                
                 try:
+                    env.set_current_task(f"{task.id}#t{trial_id}")
                     if is_trial_0:
                         # ========== Trial 0: Setup + Dispatch + Run ==========
                         if self.verbose:
@@ -296,7 +300,9 @@ class ParallelRunner(BaseRunner):
                         # Step 1: Setup only (sample params)
                         try:
                             eval_mode = getattr(self.evaluator, "eval_mode", "grounded")
-                            initial_obs, params = await Controller.setup(env, task, eval_mode=eval_mode)
+                            initial_obs, params = await Controller.setup(
+                                env, task, eval_mode=eval_mode, agent=agent, trial_id=trial_id
+                            )
                         except Exception as e:
                             # Setup failed - ensure teardown is called
                             try:
@@ -371,9 +377,10 @@ class ParallelRunner(BaseRunner):
                     # Evaluate
                     judge = None
                     if not exec_result.error and init_obs and last_obs:
-                        judge = await self.evaluator.evaluate(
-                            task, init_obs, last_obs, exec_result, episode
-                        )
+                        with device_view.using_env_url(getattr(env, "url", None)):
+                            judge = await self.evaluator.evaluate(
+                                task, init_obs, last_obs, exec_result, episode
+                            )
                     
                     result = EpisodeResult(
                         task_id=task.id, task_name=task.description, suite=task.suite,
@@ -415,21 +422,37 @@ class ParallelRunner(BaseRunner):
                     _update_pbar(error_result)
                 
                 finally:
-                    agent.reset_history()
-                    queue.task_done()
+                    try:
+                        agent.reset_history()
+                    finally:
+                        queue.task_done()
         
-        # Start workers
-        worker_tasks = [asyncio.create_task(worker(i)) for i in range(n)]
-        
-        # Wait for all items to complete
-        await queue.join()
-        
-        # Send sentinels to stop workers
-        for _ in range(n):
-            await queue.put(None)
-        
-        # Wait for workers to finish
-        await asyncio.gather(*worker_tasks, return_exceptions=True)
+        workers = {asyncio.create_task(worker(wid)) for wid in range(n)}
+        active = workers.copy()
+        drained = asyncio.create_task(queue.join())
+        failures: list[BaseException] = []
+        try:
+            # Surviving workers can still drain the queue after a peer exits.
+            while not drained.done():
+                if not active:
+                    raise RuntimeError("All repeat workers exited before the task queue drained") from (
+                        failures[0] if failures else None
+                    )
+                done, _ = await asyncio.wait({drained, *active}, return_when=asyncio.FIRST_COMPLETED)
+                for task in done & active:
+                    active.remove(task)
+                    error = task.exception() if not task.cancelled() else None
+                    if error is not None:
+                        failures.append(error)
+                        logger.error("Repeat worker exited: %s", error, exc_info=error)
+            for _ in active:
+                queue.put_nowait(None)
+            await asyncio.gather(*active, return_exceptions=True)
+        finally:
+            for task in (drained, *workers):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(drained, *workers, return_exceptions=True)
         
         return results
 

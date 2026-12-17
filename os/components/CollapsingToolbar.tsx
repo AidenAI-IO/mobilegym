@@ -62,6 +62,8 @@ interface CollapsingToolbarProps {
   bgClass?: string;
   /** 外部控制小标题 opacity (0-1)，覆盖内部渐变计算 */
   smallTitleOpacity?: number;
+  /** 小标题的文字颜色 class */
+  titleColorClass?: string;
 }
 
 export const CollapsingToolbar: React.FC<CollapsingToolbarProps> = ({
@@ -74,6 +76,7 @@ export const CollapsingToolbar: React.FC<CollapsingToolbarProps> = ({
   alwaysShowSmallTitle = false,
   bgClass = 'bg-[#F5F5F5]',
   smallTitleOpacity: smallTitleOpacityProp,
+  titleColorClass = 'text-gray-900',
 }) => {
   const smallTitleOpacity = alwaysShowSmallTitle
     ? 1
@@ -112,7 +115,7 @@ export const CollapsingToolbar: React.FC<CollapsingToolbarProps> = ({
           style={{ opacity: smallTitleOpacity }}
         >
           {/* 20sp collapsed title */}
-          <span className="text-[20px] font-semibold text-gray-900">{title}</span>
+          <span className={`text-[20px] font-semibold ${titleColorClass}`}>{title}</span>
         </div>
 
         {/* 右侧操作区 — -mr-1 补偿 40px 触控区 vs 真机 ~32dp 菜单项宽度差 */}
@@ -198,6 +201,8 @@ export const CollapsingLargeTitle = React.forwardRef<HTMLDivElement, CollapsingL
 interface ToolbarIconButtonProps {
   icon: React.FC<{ size?: number; className?: string; strokeWidth?: number }>;
   onClick?: () => void;
+  /** Tap binding from the page (bindNav / bindTap), which tags the button for tooling. */
+  bind?: React.ButtonHTMLAttributes<HTMLButtonElement>;
   className?: string;
   label?: string;
 }
@@ -205,11 +210,13 @@ interface ToolbarIconButtonProps {
 export const ToolbarIconButton: React.FC<ToolbarIconButtonProps> = ({
   icon: Icon,
   onClick,
+  bind,
   className = '',
   label,
 }) => (
   <button
     onClick={onClick}
+    {...bind}
     className={`w-10 h-10 flex items-center justify-center active:opacity-60 ${className}`}
     aria-label={label}
   >

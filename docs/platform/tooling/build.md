@@ -2,7 +2,7 @@
 
 This page documents the platform-side build pipeline, local dev server plugins, generated artifacts, and validation commands.
 
-MobileGym is a single Vite project, not a monorepo. Runtime code lives under `os/`, `apps/`, and `system/`; benchmark tooling lives under `bench_env/`.
+MobileGym is a single Vite project, not a monorepo. Runtime code lives under `os/`, `apps/`, `system/`, and `device/`; benchmark tooling lives under `bench_env/`.
 
 ## Package scripts
 
@@ -13,7 +13,7 @@ MobileGym is a single Vite project, not a monorepo. Runtime code lives under `os
 | `npm run preview` | Runs `vite preview`. |
 | `npm run test` | Runs `vitest run`. |
 | `npm run test:watch` | Runs `vitest`. |
-| `npm run lint` | Runs ESLint on `os/` and `apps/`, then `scripts/lint_store_getters.mjs`. |
+| `npm run lint` | Runs ESLint on `os/`, `apps/`, `system/`, and `device/`, then `scripts/lint_store_getters.mjs`. |
 | `npm run build:web-css` | Builds `web/tailwind.css` with the Tailwind CLI. |
 | `npm run watch:web-css` | Watches the standalone web CSS entry. |
 
@@ -30,7 +30,7 @@ MobileGym is a single Vite project, not a monorepo. Runtime code lives under `os
 | strict | `true` |
 | path alias | `@/*` maps to the repository root |
 
-The main TS project includes `index.tsx`, `os/**/*.ts(x)`, `apps/**/*.ts(x)`, and `system/**/*.ts(x)`. It excludes generated/output-heavy directories such as `dist`, `runs`, `bench_env`, `ui_dumps`, and extracted asset folders.
+The main TS project includes `index.tsx`, `os/**/*.ts(x)`, `apps/**/*.ts(x)`, `system/**/*.ts(x)`, and `device/**/*.ts`. It excludes generated/output-heavy directories such as `dist`, `runs`, `bench_env`, `ui_dumps`, and extracted asset folders.
 
 For large runtime changes, run:
 
@@ -47,6 +47,7 @@ Small doc/style/data changes do not require a full type check.
 - `os/**/*.{ts,tsx}`
 - `apps/**/*.{ts,tsx}`
 - `system/**/*.{ts,tsx}`
+- `device/**/*.{ts,tsx}`
 
 Rules currently enforced:
 
@@ -54,16 +55,19 @@ Rules currently enforced:
 |---|---|
 | No bare `Date.now()` | Runtime code must use `TimeService.now()` or `TimeService.realNow()` depending on simulated vs wall-clock time. |
 | No `new Date(...)` | Runtime code must use `TimeService.getDate()`, `fromTimestamp()`, `fromLocalParts()`, or parsing helpers. |
+| No `Math.random()` | Runtime code must use `RandomService` (`stream(key)` / `nextStream(scope)`) so episodes are reproducible from their seed. |
+| No `crypto.randomUUID()` / `crypto.getRandomValues()` | Runtime IDs and randomness must go through `RandomService` (`base36(nextStream(scope), n)`). |
+| No `<Outlet />` / `<Routes>` / `<ActivityRouteHost>` inside a plain scrollable container | Use `<RouteScrollContainer>` (`os/components/RouteScrollContainer.tsx`) so routed pages do not inherit each other's `scrollTop`. |
 | React Hooks rules | Standard hook correctness. |
 | React Hooks exhaustive deps | Warning-level dependency checks. |
 
-`os/TimeService.ts` is exempt from the Date restrictions because it implements the abstraction.
+`os/TimeService.ts` is exempt from `no-restricted-syntax` because it implements the abstraction; `device/engine.ts` and `device/main.ts` are exempt from bare `Date.now()` for Node-side session TTL and startup logging.
 
 `scripts/lint_store_getters.mjs` catches Zustand patterns that do not re-render correctly, especially store actions used as query getters and subscriptions to stable function references.
 
 ## Vite config
 
-The project uses `vite.config.ts` with React and several project-specific plugins.
+The project uses `vite.config.ts` with React and modular project-specific plugins under `scripts/vite/`.
 
 ### Server settings
 
@@ -72,7 +76,7 @@ The project uses `vite.config.ts` with React and several project-specific plugin
 | port | `3000` |
 | host | `0.0.0.0` |
 | allowedHosts | `true` |
-| ignored watch path | `**/runs/**` |
+| ignored watch paths | `**/runs/**`, `**/runs-old/**`, `**/runs-*/**`, `**/mobilegym-data/**` |
 
 ### Resolve settings
 
@@ -80,9 +84,6 @@ The project uses `vite.config.ts` with React and several project-specific plugin
 |---|---|
 | alias | `@` → repository root |
 | dedupe | `react`, `react-dom`, `lucide-react` |
-| optimizeDeps exclude | `@sqlite.org/sqlite-wasm` |
-
-`@sqlite.org/sqlite-wasm` is excluded so its own `new URL("sqlite3.wasm", import.meta.url)` path resolves beside the package assets instead of Vite's optimized dependency cache.
 
 ## Vite plugins
 
@@ -92,9 +93,10 @@ The project uses `vite.config.ts` with React and several project-specific plugin
 | `react()` | yes | yes | React transform and Fast Refresh. |
 | `accessLogPlugin` | yes | preview | Logs method, URL, status, and timing. |
 | `serveAppAssetsPlugin` | yes | build | Serves or emits app-owned assets under `/@app-assets/<AppName>/...`. |
-| `serveCdnPlugin` | yes | preview | Maps `/cdn/` to repo-local `mobilegym-data/`. |
+| `serveCdnPlugin` | yes | preview | Maps `/cdn/` to repo-local `mobilegym-data/` (with HTTP Range support). |
+| `deviceServerPlugin` | yes | preview | Mounts `/__device/*` (`device/server.ts`) via `ssrLoadModule` in dev and an esbuild bundle in preview. |
+| `mapServiceWorkerPlugin` | yes | preview / build | Serves `/map-sw.js` and legacy dev cache fallbacks; copies `map-sw.js` and `map-vector-cache/bootstrap-manifest.json` into `dist/` on build. |
 | `listPublicFilesPlugin` | yes | no | Provides `/api/list-public-files` for local viewers. |
-| `fileSystemPlugin` | yes | build | Provides `/api/sdcard` in dev and emits `sdcard/manifest.json` in builds. |
 | `runsExplorerPlugin` | yes | no | Provides `/api/runs` for local run exploration. |
 | `apiGatewayPlugin` | yes | preview | Provides `/api/gw/<service>/...` same-origin gateway endpoints. |
 
@@ -142,18 +144,13 @@ to:
 mobilegym-data/<path>
 ```
 
-The helper in `os/utils/cdn.ts` should be used when runtime code needs URLs for this local/production-compatible data root.
+The helper in `os/utils/cdn.ts` should be used when runtime code needs URLs for this local/production-compatible data root. The middleware answers HTTP Range requests (206 / 416) like nginx, so `<video>` seeking works in dev. What goes under this root, and who resolves references to it, is in [`../app/media-assets.md`](../app/media-assets.md).
 
 ## Virtual SD card
 
-`fileSystemPlugin` scans `public/sdcard`.
+`device/sdcard.ts` scans `public/sdcard` once per device server process, and `device/fs.ts` exposes the seeded tree (with static `/sdcard/...` URLs) plus per-session uploaded blobs through `/__device/*` (mirrored on the page by `os/FileSystemService.ts`).
 
-| Endpoint/artifact | Behavior |
-|---|---|
-| `GET /api/sdcard` | Dev-only JSON listing of files and directories. Cached until watched files change. |
-| `dist/sdcard/manifest.json` | Build artifact emitted from the same scan logic. |
-
-The scanner intentionally keeps system-style dot directories such as `.data` and `.cache`, but skips known noise files like `.DS_Store` and `.manifest.json`.
+The scanner intentionally keeps system-style dot directories such as `.data` and `.cache`, while skipping noise files such as `.DS_Store`.
 
 ## API gateway
 
@@ -168,33 +165,16 @@ The scanner intentionally keeps system-style dot directories such as `.data` and
 
 The gateway keeps a server-side cookie jar per `x-gw-session` and contains defensive handling for upstream compression, aborts, retries, and repeated 404 image/video fetches.
 
-## Navigation artifacts
+## Navigation graph
 
-Run after modifying navigation declarations:
-
-```bash
-node scripts/build_nav_artifacts.mjs <AppName>
-```
-
-Useful variants:
+There is no static navigation graph; explore a running app instead:
 
 ```bash
-node scripts/build_nav_artifacts.mjs <AppName> --data data/index.ts
-node scripts/build_nav_artifacts.mjs <AppName> --skip-tasks
-node scripts/check_navigation_declaration_consistency.mjs <AppName> --actions
+python scripts/explore_nav_graph.py http://localhost:3000/ <appId> out.json
+python scripts/explore_nav_graph.py --diff before.json after.json
 ```
 
-Generated files are written under `public/`:
-
-| Artifact | Meaning |
-|---|---|
-| `<app>_nav_graph.json` | Full schema graph. |
-| `<app>_nav_graph_simplified.json` | Route-level graph with uiStates collapsed. |
-| `<app>_data_graph.json` | Concrete data-mode graph when `--data` is provided. |
-| `<app>_action_tasks.json` / `.jsonl` | Generated action trajectories from the schema graph. |
-| `<app>_action_tasks_data.json` | Generated action trajectories from the data graph when `--data` is provided. |
-
-See [`../navigation/declaration.md`](../navigation/declaration.md) and [`../navigation/data-sources.md`](../navigation/data-sources.md) for declaration semantics.
+See [`../navigation/routes.md`](../navigation/routes.md).
 
 ## WMR tooling
 
@@ -231,10 +211,9 @@ Manifest `displayNameEn` values are injected automatically; new apps should not 
 
 | Change type | Suggested check |
 |---|---|
-| Navigation declaration or new page route | `node scripts/build_nav_artifacts.mjs <AppName>` |
+| Routes or jumps | `npx tsc --noEmit`, then explore the app before / after (`scripts/explore_nav_graph.py --diff`) |
 | Runtime TypeScript behavior across several files | `npx tsc --noEmit` |
-| OS/app runtime code | `npm run lint` |
-| System app runtime code | `npx eslint system/` |
+| OS/app/system/device runtime code | `npm run lint` |
 | Store action/query selector changes | `node scripts/lint_store_getters.mjs [AppName...]` |
 | Bench tasks | Follow `bench_env/docs/task/` guides before editing or running tasks. |
 
@@ -245,14 +224,14 @@ Use this as the compact version of the app onboarding checklist:
 | Area | Check |
 |---|---|
 | Manifest | `manifest.ts` exports `manifest`, has a unique `id`, `displayName`, `displayNameEn`, icon, theme, and any `intentFilters`. |
-| Entry component | `<Name>App.tsx` matches `*App.tsx`, has a default export, wraps routes in `MemoryRouter`, and calls `useAppNavigationHandler` inside the router. |
-| Navigation | Every route, discrete UI state, transition, action, and scroll container is declared in `navigation.declaration.ts`. |
-| Business navigation | Pages use the app's `go()` / `back()` helper, never direct `useNavigate()` imports. |
+| Entry component | `<Name>App.tsx` matches `*App.tsx`, has a default export, wraps routes in `MemoryRouter` + `<ActivityRouteHost>`, and calls `useAppNavigationHandler` inside the router. |
+| Navigation | Every page and discrete UI state is in `routes.ts`; jumps use `bindNav` / `nav`. |
+| Business navigation | Pages use `bindNav` / `nav` from the gesture hook, never direct `useNavigate()` imports. |
 | DOM tagging | Interactive controls use gesture hooks so they emit `data-trigger*` or `data-action*`; back/close controls bind `system.back`. |
 | Data | Structural constants live in `constants.ts`; replaceable runtime defaults live in `data/defaults.json`; `data/index.ts` exports `<APPNAME>_CONFIG`. |
-| Large data | Big public datasets stay out of `defaults.json`; add `loader.ts` and decide hook vs store-action vs service consumption. |
-| Store | `state.ts` uses `createAppStore*` with the same appId as `manifest.id`; `_temp` is reserved for transient UI state. |
+| Large data | Big public datasets stay out of `defaults.json`; host large catalogs in a device server module (`apps/<Name>/device/`) or lazy-load small read-only reference tables in `loader.ts`. |
+| Store | `state.ts` uses `createDeviceAppStore` (`os/device/deviceStore.ts`) with the same appId as `manifest.id` (never `localStorage`); list page-only scratch keys like `_temp` in `localKeys`. See [`../state/device-server.md`](../state/device-server.md). |
 | Resources | App icons are `Ic*` aliases in `res/icons.tsx`; data-driven icon names also use `Ic*`. |
 | UI chrome | Page roots reserve status bar space and declare status/navigation bar foreground when needed. |
 | Keyboard | Bottom input bars use flex layout plus `data-keep-keyboard`; tab bars that should disappear use `data-hide-on-keyboard`. |
-| Validation | Run `node scripts/build_nav_artifacts.mjs <AppName>` after navigation changes; run type/lint checks when the runtime change is broad. |
+| Validation | Run `npx tsc --noEmit` and explore the app after navigation changes; run lint when the runtime change is broad. |

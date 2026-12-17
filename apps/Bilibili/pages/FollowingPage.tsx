@@ -3,12 +3,15 @@ import { IcEditSquare, IcAdd, IcPlay, IcMoreVertical, IcMessage, IcLike, IcHisto
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useLocale } from '@/apps/Bilibili/locale';
 import { useBilibiliStore } from '../state';
-import { useAuthors, useVideos } from '../hooks/useData';
+import { useAuthorsByMid, useVideosByIds } from '../hooks/useData';
+import { LoadErrorView } from '../components/LoadErrorView';
 import { BILIBILI_CONFIG, resolveBilibiliAssetUrl } from '../data';
 import type { UserInfo } from '../types';
 import { useSystemTime } from '../../../os/useSystemTime';
 import { useBilibiliGestures } from '../hooks/useBilibiliGestures';
 import { formatBilibiliRelativeTime, formatBilibiliStat } from '../utils/localize';
+import { int, stream } from '../../../os/RandomService';
+import { routes } from '../routes';
 
 const SquarePen = IcEditSquare;
 const Plus = IcAdd;
@@ -20,16 +23,38 @@ const History = IcHistory;
 const Forward = IcForward;
 const DEFAULT_VIDEO_COVER = resolveBilibiliAssetUrl('./images/covers/default.svg') as string;
 
+const RECOMMENDED_UP_MIDS = BILIBILI_CONFIG.recommendedUp.map(up => String(up.id));
+
 export const FollowingPage: React.FC = () => {
-    const { bindTap } = useBilibiliGestures();
+    const { bindTap, bindNav } = useBilibiliGestures();
     const { pathname } = useLocation();
     const [searchParams] = useSearchParams();
     const locale = useLocale();
     const user = useBilibiliStore(s => s.user);
     const toggleFollow = useBilibiliStore(s => s.toggleFollow);
     const { now } = useSystemTime();
-    const AUTHOR_DATA = useAuthors();
-    const VIDEO_DATA = useVideos();
+    // 关注的 UP 主 + 推荐 UP 主的资料；再取他们投稿和追番条目的完整视频记录
+    const authorMids = useMemo(
+        () => [...new Set([...(user.followingList || []).map(u => String(u.mid)), ...RECOMMENDED_UP_MIDS])],
+        [user.followingList],
+    );
+    const { authors: AUTHOR_DATA, error: authorsError, retry: retryAuthors } = useAuthorsByMid(authorMids);
+    const neededVideoIds = useMemo(() => {
+        const ids = new Set<string>((user.subscribedAnime || []).map(a => a.id));
+        for (const follow of user.followingList || []) {
+            for (const v of AUTHOR_DATA[String(follow.mid)]?.videos || []) ids.add(v.id);
+        }
+        for (const mid of RECOMMENDED_UP_MIDS) {
+            for (const v of (AUTHOR_DATA[mid]?.videos || []).slice(0, 3)) ids.add(v.id);
+        }
+        return [...ids];
+    }, [AUTHOR_DATA, user.followingList, user.subscribedAnime]);
+    const { byId: videoById, error: videosError, retry: retryVideos } = useVideosByIds(neededVideoIds);
+    const dataError = authorsError ?? videosError;
+    const retryData = () => {
+        if (authorsError) retryAuthors();
+        if (videosError) retryVideos();
+    };
     const text = locale === 'en'
         ? {
             title: 'Following',
@@ -75,7 +100,7 @@ export const FollowingPage: React.FC = () => {
     const recommendedUps = useMemo(() => {
         return BILIBILI_CONFIG.recommendedUp.map(rec => {
             const recId = Number(rec.id);
-            const author = AUTHOR_DATA[recId];
+            const author = AUTHOR_DATA[rec.id];
             const fallback: UserInfo = {
                 mid: recId,
                 name: rec.name,
@@ -100,10 +125,10 @@ export const FollowingPage: React.FC = () => {
 
         const allVideos: any[] = [];
         user.followingList.forEach(follow => {
-            const author = AUTHOR_DATA[Number(follow.mid)];
+            const author = AUTHOR_DATA[String(follow.mid)];
             if (author && author.videos) {
                 author.videos.forEach(v => {
-                    const fullVideo = VIDEO_DATA.find(vd => vd.id === v.id);
+                    const fullVideo = videoById.get(v.id);
                     allVideos.push({
                         ...v,
                         ...fullVideo,
@@ -119,7 +144,7 @@ export const FollowingPage: React.FC = () => {
         });
 
         return allVideos.sort((a, b) => b.date - a.date);
-    }, [AUTHOR_DATA, VIDEO_DATA, user.followingList]);
+    }, [AUTHOR_DATA, videoById, user.followingList]);
 
     const hasFollows = user.followingList && user.followingList.length > 0;
     const currentTime = now();
@@ -136,7 +161,7 @@ export const FollowingPage: React.FC = () => {
 
             <div className="flex w-full bg-app-surface pb-2 border-b border-gray-100 z-30">
                 <button
-                    {...(activeTab === 'all' ? {} : bindTap('following.tab.switch', { params: { tab: 'all' } }))}
+                    {...(activeTab === 'all' ? {} : bindNav(routes.following, { search: { tab: 'all' }, replace: true }))}
                     className="flex-1 flex flex-col items-center justify-center pt-2 pb-1 relative transition-colors"
                 >
                     <span className={`text-[15px] font-medium ${activeTab === 'all' ? 'text-app-primary' : 'text-[#61666D]'}`}>
@@ -145,7 +170,7 @@ export const FollowingPage: React.FC = () => {
                     {activeTab === 'all' && <div className="w-8 h-0.5 bg-app-primary rounded-full mt-1.5" />}
                 </button>
                 <button
-                    {...(activeTab === 'video' ? {} : bindTap('following.tab.switch', { params: { tab: 'video' } }))}
+                    {...(activeTab === 'video' ? {} : bindNav(routes.following, { search: { tab: 'video' }, replace: true }))}
                     className="flex-1 flex flex-col items-center justify-center pt-2 pb-1 relative transition-colors"
                 >
                     <span className={`text-[15px] font-medium ${activeTab === 'video' ? 'text-app-primary' : 'text-[#61666D]'}`}>
@@ -156,6 +181,7 @@ export const FollowingPage: React.FC = () => {
             </div>
 
             <div className="flex-1 overflow-y-auto no-scrollbar" data-scroll-container="main" data-scroll-direction="vertical">
+                {Boolean(dataError) && <LoadErrorView compact onRetry={retryData} />}
                 {hasFollows ? (
                     <div className="flex flex-col">
                         <div className="bg-app-surface mb-2 py-3 px-4">
@@ -165,9 +191,9 @@ export const FollowingPage: React.FC = () => {
                             </div>
                             <div className="flex gap-4 overflow-x-auto no-scrollbar">
                                 {user.followingList?.slice(0, 10).map((u, idx) => {
-                                    const author = AUTHOR_DATA[Number(u.mid)] || u;
+                                    const author = AUTHOR_DATA[String(u.mid)] || u;
                                     return (
-                                        <div key={idx} className="flex flex-col items-center gap-1.5 shrink-0 w-14" {...bindTap('user.open', { params: { mid: u.mid } })}>
+                                        <div key={idx} className="flex flex-col items-center gap-1.5 shrink-0 w-14" {...bindNav(routes.user, { params: { mid: u.mid }, search: { tab: 'works' } })}>
                                             <div className="w-11 h-11 rounded-full bg-gray-100 overflow-hidden border border-gray-100">
                                                 {author.face ? (
                                                     <img src={author.face} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
@@ -190,14 +216,15 @@ export const FollowingPage: React.FC = () => {
                                 </div>
                                 <div className="flex gap-3 overflow-x-auto no-scrollbar">
                                     {user.subscribedAnime.map(anime => {
-                                        const videoInfo = VIDEO_DATA.find(v => v.id === anime.id);
+                                        const videoInfo = videoById.get(anime.id);
                                         const cover = videoInfo?.raw?.ss_horizontal_cover || videoInfo?.cover || DEFAULT_VIDEO_COVER;
+                                        const episode = int(stream(`bilibili.animeEpisode|${anime.id}`), 0, 200);
                                         const updateText = videoInfo?.raw?.new_ep?.index_show || (locale === 'en'
-                                            ? `Episode ${Math.floor(Math.random() * 200)} now available`
-                                            : `更新至第${Math.floor(Math.random() * 200)}话`);
+                                            ? `Episode ${episode} now available`
+                                            : `更新至第${episode}话`);
 
                                         return (
-                                            <div key={anime.id} className="flex flex-col gap-1.5 w-28 shrink-0" {...bindTap('video.open', { params: { bvid: anime.id } })}>
+                                            <div key={anime.id} className="flex flex-col gap-1.5 w-28 shrink-0" {...bindNav(routes.video, { params: { bvid: anime.id }, search: { tab: 'intro' } })}>
                                                 <div className="w-full aspect-video bg-gray-800 rounded-lg overflow-hidden relative">
                                                     <img src={cover} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                                                     <div className="absolute inset-x-0 bottom-0 p-1 bg-gradient-to-t from-black/80 to-transparent">
@@ -218,7 +245,7 @@ export const FollowingPage: React.FC = () => {
                             {feed.map((item: any, index) => (
                                 <div key={`${item.id}_${index}`} className="bg-app-surface p-4">
                                     <div className="flex justify-between items-start mb-2">
-                                        <div className="flex gap-2" {...bindTap('user.open', { params: { mid: item.author.mid } })}>
+                                        <div className="flex gap-2" {...bindNav(routes.user, { params: { mid: item.author.mid }, search: { tab: 'works' } })}>
                                             <div className="w-9 h-9 rounded-full bg-gray-100 overflow-hidden relative border border-gray-50">
                                                 <img src={item.author.face} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                                                 {item.author.official?.role !== 0 && (
@@ -243,7 +270,7 @@ export const FollowingPage: React.FC = () => {
 
                                     <div
                                         className="aspect-video rounded-lg overflow-hidden relative bg-black/5 mb-3 group"
-                                        {...bindTap('video.open', { params: { bvid: item.id } })}
+                                        {...bindNav(routes.video, { params: { bvid: item.id }, search: { tab: 'intro' } })}
                                     >
                                         <img src={item.cover} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                                         <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-80" />
@@ -289,7 +316,7 @@ export const FollowingPage: React.FC = () => {
                             {recommendedUps.map(author => (
                                 <div key={author.mid} className="mb-6 last:mb-0">
                                     <div className="flex items-center justify-between px-4 mb-3">
-                                        <div className="flex items-center gap-2.5 flex-1 min-w-0 mr-2" {...bindTap('user.open', { params: { mid: author.mid } })}>
+                                        <div className="flex items-center gap-2.5 flex-1 min-w-0 mr-2" {...bindNav(routes.user, { params: { mid: author.mid }, search: { tab: 'works' } })}>
                                             <div className="w-[42px] h-[42px] rounded-full bg-gray-100 overflow-hidden border border-gray-100 relative shrink-0">
                                                 <img src={author.face} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                                                 {author.official?.role !== 0 && (
@@ -326,11 +353,11 @@ export const FollowingPage: React.FC = () => {
                                             <div
                                                 key={video.id}
                                                 className="w-[calc((100%-20px)/3)] shrink-0 flex flex-col gap-2 group active:opacity-90 transition-opacity"
-                                                {...bindTap('video.open', { params: { bvid: video.id } })}
+                                                {...bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
                                             >
                                                 <div className="w-full aspect-video rounded-md overflow-hidden relative bg-gray-100">
                                                     <img
-                                                        src={video.cover || VIDEO_DATA.find(v => v.id === video.id)?.cover}
+                                                        src={video.cover || videoById.get(video.id)?.cover}
                                                         className="w-full h-full object-cover"
                                                         referrerPolicy="no-referrer"
                                                     />
@@ -338,7 +365,7 @@ export const FollowingPage: React.FC = () => {
                                                     <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 text-white/90">
                                                         <Play size={10} fill="currentColor" strokeWidth={0} />
                                                         <span className="text-[10px] font-medium leading-none mt-0.5">
-                                                            {formatBilibiliStat(video.plays || VIDEO_DATA.find(v => v.id === video.id)?.plays, locale)}
+                                                            {formatBilibiliStat(video.plays || videoById.get(video.id)?.plays, locale)}
                                                         </span>
                                                     </div>
                                                 </div>

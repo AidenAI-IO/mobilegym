@@ -491,7 +491,7 @@ class TestRedbookAccessor:
 
     def test_base_user_overlay_does_not_backfill_missing_fields(self):
         state = copy.deepcopy(_load_defaults())
-        base_user_id = next(iter(Redbook(state).base_users_by_id.keys()))
+        base_user_id = Redbook(state).base_user_ids[0]
         state["users"][base_user_id] = {"id": base_user_id, "name": "缺字段用户 overlay"}
 
         user = Redbook(state).view_user(base_user_id)
@@ -600,9 +600,7 @@ class TestRedbookAccessor:
 
         redbook = Redbook(state)
 
-        assert "obsolete_note" not in redbook.base_notes_by_id
         assert "obsolete_note" not in redbook.feed_ids
-        assert "obsolete_user" not in redbook.base_users_by_id
         assert "obsolete_user" not in redbook.base_user_ids
         with pytest.raises(ValueError):
             redbook.require_note("obsolete_note")
@@ -645,6 +643,9 @@ class TestRedbookAccessor:
         assert redbook.first_liked_note_id == str(user["likedNotes"][0])
         assert redbook.first_collected_note_id == str(user["collectedNotes"][0])
         assert redbook.hot_search[0]["keyword"] == "贺娇龙因意外坠马逝世"
+        # Empty state falls back to catalog defaults via DeviceView without Python reading defaults.json.
+        assert Redbook({}).hot_search[0]["keyword"] == "贺娇龙因意外坠马逝世"
+        assert Redbook({"hotSearch": [{"keyword": "自定义热搜"}]}).hot_search == [{"keyword": "自定义热搜"}]
         assert redbook.count_value("1.2万") == pytest.approx(12000)
         # Search helper should return a valid note and author name.
         first_base_note = _load_base_notes()[0]
@@ -938,6 +939,7 @@ def _collect_feed_dm_positive_case():
     author = rb.note_author(note)
     _collect_note(curr, note["id"])
     _append_chat_message(curr, author["id"], task.p.message)
+    curr["searchHistory"] = [task.p.keyword, *curr["searchHistory"]]
     return task, _make_task_input(init, curr)
 
 
@@ -959,6 +961,7 @@ def _publish_share_positive_case():
     curr["publishDraft"]["title"] = task.p.title
     target_user_id = Redbook(curr).require_user_by_name(task.p.username)["id"]
     _append_chat_message(curr, target_user_id, task.p.title)
+    curr["searchHistory"] = [task.p.username, *curr["searchHistory"]]
     return task, _make_task_input(copy.deepcopy(BASE_STATE), curr)
 
 

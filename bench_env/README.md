@@ -15,6 +15,7 @@ Turns the MobileGym simulator into a **graded gym**: agents run, the runner reco
 | Check hard authoring rules                     | [`docs/task/TASK_CODE_SPEC.md`](docs/task/TASK_CODE_SPEC.md) — PR checklist at the end |
 | Add tests for a task                           | [`docs/task/TASK_TESTING_GUIDE.md`](docs/task/TASK_TESTING_GUIDE.md) |
 | Add a new Agent / Env / Runner                 | [`docs/FRAMEWORK.md`](docs/FRAMEWORK.md)                                      |
+| Run subscription Coding Agents through MCP    | [`docs/MCP.md`](docs/MCP.md) — Generic V2 bridge and shared-session pilot      |
 | Look up CLI flags / type fields / action map   | [`docs/REFERENCE.md`](docs/REFERENCE.md)                                      |
 | Enable grounded evaluation (`answer_fields`)   | [`docs/task/GROUNDED_MODE.md`](docs/task/GROUNDED_MODE.md) |
 | Read the architecture & episode lifecycle      | [`docs/FRAMEWORK.md`](docs/FRAMEWORK.md)                                      |
@@ -45,7 +46,7 @@ curl -sI http://localhost:3000 | head -1
 # HTTP/1.1 200 OK
 ```
 
-Starting the simulator (which involves cloning `mobilegym-data` for default app data) is covered in the [project root README](../README.md#-quick-start), not here.
+Starting the simulator (including downloading the `data-v0.2.0` companion dataset archives from GitHub Releases) is covered in the [project root README](../README.md#-quick-start), not here.
 
 > 🚀 **Strongly recommended for `--parallel ≥ 8` / RL — use the nginx gateway, not `npm run dev`.**
 > The dev server is single-process and bottlenecks fast; nginx serves `dist/` over HTTP/2 with 8 workers + a backend gateway. A one-shot script does the whole setup:
@@ -53,11 +54,15 @@ Starting the simulator (which involves cloning `mobilegym-data` for default app 
 > ```bash
 > conda install -c conda-forge nginx                # one-time, if not already installed
 > npm run build
-> ./scripts/server/start_nginx_gateway.sh           # → https://localhost:4180  (HTTP/2 + TLS)
+> ./scripts/server/start_nginx_gateway.sh           # → https://localhost:4180 (HTTP/2 + TLS) and http://127.0.0.1:4182
 > # stop with: ./scripts/server/start_nginx_gateway.sh stop
 > ```
 >
-> Then pass `--env-url https://localhost:4180`. This nginx HTTPS endpoint uses a self-signed localhost certificate; Chromium may reject the Service Worker script fetch for `/map-sw.js` even when the page itself loaded. `bench_env` sets Playwright `ignore_https_errors=True` and launches Chromium with `--ignore-certificate-errors` so Map's local Service Worker cache can register under that TLS setup.
+> The script also starts the device server (`device/main.ts`, which holds all per-session app and provider state, the virtual file system, and 8 shared app catalog modules: RedBook, Bilibili, Railway 12306, Reddit, X, eBay, Spotify, and Weather) as `DEVICE_WORKERS` Node shards (default 2, about 1GB of memory each); nginx routes each session's `/__device` requests to the shard that holds it. It needs `node` on `PATH` (or `NODE_BIN`).
+>
+> For runs on the same machine pass `--env-url http://127.0.0.1:4182` (the plain-HTTP port, `PORT+2`, override with `HTTP_PORT`; it only listens on loopback). Chromium keeps no HTTP cache for an origin whose self-signed certificate it ignores, so over HTTPS every page load re-downloads the whole bundle (a reload costs about 6.5 MB over HTTPS against 0.2 MB over HTTP).
+>
+> From another machine pass `--env-url https://<host>:4180`. This nginx HTTPS endpoint uses a self-signed localhost certificate; Chromium may reject the Service Worker script fetch for `/map-sw.js` even when the page itself loaded. `bench_env` sets Playwright `ignore_https_errors=True` and launches Chromium with `--ignore-certificate-errors` so Map's local Service Worker cache can register under that TLS setup.
 
 ---
 
@@ -106,23 +111,23 @@ python -m bench_env.run \
 python -m bench_env.run \
     --split test \
     --parallel 8 --isolation pages \
-    --env-url http://localhost:4173 \
+    --env-url http://127.0.0.1:4182 \
     --model-base-url "$MODEL_BASE_URL" \
     --model-api-key "$MODEL_API_KEY" \
     --model-name autoglm \
     --headless --agent autoglm
 ```
 
-This is the canonical leaderboard configuration. Other splits (`train` / `payment` / `high_risk` / unions / external files) are covered in §🔍 Task filtering below; for higher-throughput layouts (multi-process sharding), see §🚀 Scaling up.
+This is the canonical leaderboard configuration (targeting the local nginx gateway started by `./scripts/server/start_nginx_gateway.sh`). Other splits (`train` / `payment` / `high_risk` / unions / external files) are covered in §🔍 Task filtering below; for higher-throughput layouts (multi-process sharding), see §🚀 Scaling up.
 
 ### 🚀 Scaling up: parallel & sharding
 
 ```bash
-# 8 workers, single process
+# 8 workers, single process (via nginx gateway)
 python -m bench_env.run \
     --suite wechat \
     --parallel 8 --isolation pages \
-    --env-url http://localhost:3000 \
+    --env-url http://127.0.0.1:4182 \
     --model-base-url "$MODEL_BASE_URL" \
     --model-api-key "$MODEL_API_KEY" \
     --model-name autoglm \
@@ -132,7 +137,7 @@ python -m bench_env.run \
 python -m bench_env.run \
     --suite wechat \
     --processes 32 --parallel 256 --browsers 32 --isolation pages \
-    --env-url http://localhost:4173 \
+    --env-url http://127.0.0.1:4182 \
     --model-base-url "$MODEL_BASE_URL" \
     --model-api-key "$MODEL_API_KEY" \
     --model-name autoglm \
@@ -153,7 +158,7 @@ python -m bench_env.run \
 # Sample up to 3 distinct parameter instances per task, fixed seed
 python -m bench_env.run \
     --suite wechat --sample-n 3 --sample-seed 42 \
-    --parallel 8 --env-url http://localhost:4173 \
+    --parallel 8 --env-url http://127.0.0.1:4182 \
     --agent autoglm --model-name autoglm \
     --model-base-url "$MODEL_BASE_URL" --model-api-key "$MODEL_API_KEY" \
     --headless
@@ -162,7 +167,7 @@ python -m bench_env.run \
 python -m bench_env.run \
     --suite wechat --repeat-n 8 --pass-k 1,8 \
     --parallel 32 --isolation browsers \
-    --env-url http://localhost:4173 \
+    --env-url http://127.0.0.1:4182 \
     --agent autoglm --model-name autoglm \
     --model-base-url "$MODEL_BASE_URL" --model-api-key "$MODEL_API_KEY" \
     --headless
@@ -173,6 +178,17 @@ stores it in `meta.json` as `sample_seed`, and marks `sample_seed_source` as
 `"auto"`. Reproduce the sampled tasks by rerunning with the same task-selection
 flags (`--split` / `--suite` / filters / `--sample-n` / `--sample-templates`)
 and `--sample-seed <value-from-meta>`.
+
+`--sample-seed` also seeds the randomness inside the simulator (seat numbers,
+verification codes, generated ids): each episode's seed is derived from it and
+the task id and recorded as `execution.random_seed` in `results.jsonl`. Pass
+`--env-seed N` to keep the sampled tasks and vary only those in-app draws. See
+[`docs/platform/os/services/random.md`](../docs/platform/os/services/random.md).
+
+`--sim-time` sets the simulated time each episode boots at: `real` (the host
+clock, the default), a fixed time such as `"2026-01-04 20:00"`, or `replay`
+(each task's recorded boot time; the default for `--agent replay`). See
+[`docs/platform/os/services/time.md`](../docs/platform/os/services/time.md).
 
 `--sample-n` vs `--repeat-n` — easy to mix up:
 

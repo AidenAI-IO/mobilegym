@@ -9,6 +9,7 @@ The complete API surface is declared in [`os/types/globals.d.ts`](../../../../os
 | Service area | Read |
 |---|---|
 | Time and clock determinism | [`time.md`](time.md) |
+| Seeded randomness (seat numbers, codes, ids) | [`random.md`](random.md) |
 | Location and GPS simulation | [`location.md`](location.md) |
 | External HTTP and gateway behavior | [`network.md`](network.md) |
 | Verification SMS and SMS broadcasts | [`sms.md`](sms.md) |
@@ -24,7 +25,7 @@ Three reasons the framework forbids `Date.now()`, `navigator.geolocation`, raw `
 2. **Sandboxing** — Apps shouldn't reach real services or real funds. Network calls route through a same-origin gateway with a per-session cookie jar; geolocation is a preset string; SMS is fabricated by the SMS app.
 3. **Snapshots** — Services that hold state (clipboard, notifications) are part of the env snapshot. Browser APIs aren't.
 
-ESLint enforces the time rules (`Date.now()` and `new Date(...)`). The location, external-network, and clipboard rules are platform conventions enforced by code review and app-module review.
+ESLint enforces the time rules (`Date.now()` and `new Date(...)`) and the randomness rule (`Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()` → [`RandomService`](random.md)). The location, external-network, and clipboard rules are platform conventions enforced by code review and app-module review.
 
 ## TimeService
 
@@ -60,7 +61,7 @@ __SIM_TIME__.getConfig();                 // { mode, ... }
 | Parse a date string from the user | `TimeService.parseToTimestamp(str)` |
 | Construct a Date from a known epoch | `TimeService.fromTimestamp(ms)` |
 
-**Forbidden everywhere in `os/`, `apps/`, and `system/`:** `Date.now()` and `new Date()`. The lint rule rejects those two forms; prefer `TimeService.parseToTimestamp()` over `Date.parse()` for deterministic parsing.
+**Forbidden everywhere in `os/`, `apps/`, `system/`, and `device/`:** `Date.now()` and `new Date(...)` (`os/TimeService.ts` is exempt, and `device/engine.ts` / `device/main.ts` allow host `Date.now()` for session TTL and startup logs). The lint rule rejects those two forms; prefer `TimeService.parseToTimestamp()` over `Date.parse()` for deterministic parsing.
 
 ## LocationService
 
@@ -106,7 +107,7 @@ const resp = await netFetch('https://example.com/file', { method: 'POST', body: 
 
 - Same-origin URLs (relative, or same host as the simulator) — call `fetch` directly. No need to go through the gateway.
 - Absolute URLs to other hosts — must go through `netFetch / netJson / netText`. The gateway proxies via `/api/gw/fetch` (string bodies) or `/api/gw/proxy` (streaming/binary).
-- Cookies: each browser tab has a session id stored at `localStorage['mobile-gym:gw:session']` and sent as the `x-gw-session` header. The gateway keeps a server-side cookie jar per session, so `Set-Cookie` headers persist across requests.
+- Cookies: each browser tab gets an in-memory session id scoped to the current `DeviceClient` session generation and sent as the `x-gw-session` header. The gateway keeps a server-side cookie jar per session, so `Set-Cookie` headers persist across requests until reset.
 - The gateway filters dangerous headers (no `content-encoding` games, no upstream-controlled CORS bypass).
 
 ### Cache hints
@@ -115,7 +116,7 @@ The gateway respects upstream cache headers and adds simulator-side caching for 
 
 ## ClipboardService
 
-System clipboard, persisted to localStorage. Replaces `navigator.clipboard`.
+System clipboard, persisted in the page's device server session (`os_clipboard`). Replaces `navigator.clipboard`.
 
 ```ts
 import { ClipboardService } from '@/os/ClipboardService';
@@ -155,6 +156,8 @@ __OS__.notifications.onPush(notification => { /* … */ });
 ```
 
 Notifications are **volatile** — refreshing the browser clears them. The notification shade UI in `SystemShell` subscribes to the service and renders the queue.
+
+**Pending (low priority) — Calendar event reminders.** Calendar saves the reminder lead time and alarm preference with the event. Triggering the notification or audible reminder at the scheduled simulated time is pending.
 
 ## KeyboardService
 
@@ -285,7 +288,7 @@ await FileSystem.deleteNode('/sdcard/Documents/report.txt');
 FileSystem.listDirectory('/sdcard/Documents');
 ```
 
-State is persisted (or volatile, depending on how the store is configured per build). External control via `window.__SIM_FS__`.
+Files and metadata live in the page's device server session (`device/fs.ts`: seeded from `public/sdcard` with session-scoped uploaded blobs, mirrored in memory by `os/FileSystemService.ts`) and reset cleanly on `__SIM__.reset()`. External control via `window.__SIM_FS__`.
 
 ## Display scaling
 
@@ -315,7 +318,7 @@ ContentResolver.update('content://contacts/contacts/c-42', { isFavorite: false }
 ContentResolver.delete('content://sms/messages/sms-7');
 ```
 
-Providers — Contacts, SMS, Media — each persist their own store at `os/providers/<Provider>.ts`. They appear in snapshots under `os.providers.<name>`, not under `os.services` (because they hold content, not service runtime).
+Providers — Contacts, SMS, Media — store their data in the page's device server session via `createProviderStore` (`os/providers/providerStore.ts`), mirrored by `os/providers/<Provider>.ts`. They appear in snapshots under `os.providers.<name>`, not under `os.services` (because they hold content, not service runtime).
 
 ## Broadcast bus (`__OS__.broadcast`)
 

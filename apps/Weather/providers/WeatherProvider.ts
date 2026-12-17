@@ -4,7 +4,7 @@
  * Responsibilities
  * ----------------
  * 1. {@link WeatherProvider} responds to explicit `<ContentProviderBinder>`
- *    URIs the bundle declares (`apps/Weather/wmr/weather-app-bg/manifest.xml`):
+ *    URIs the bundle declares (`mobilegym-data/weather/weather-app-bg/manifest.xml`):
  *    - `content://weather/weatherVersionData` → bundle compat version
  *    - `content://weather/weatherData/4/<cityId>` → current + 7-day forecast
  *      (multi-row cursor: scalar columns repeat, per-day columns differ)
@@ -30,7 +30,7 @@
 import ContentProvider from '../../../os/ContentProvider';
 import ContentResolver from '../../../os/ContentResolver';
 import type { ContentUri, ContentValues, Cursor } from '../../../os/types/content';
-import { getStore } from '../../../os/createAppStore';
+import { getStore } from '../../../os/appStoreRegistry';
 import localeApi, { type Locale } from '../../../os/locale';
 import {
   registerAmbientAdapter,

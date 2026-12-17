@@ -1,14 +1,19 @@
 import { useRedBookStrings } from '../hooks/useRedBookStrings';
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { IcNavBack, IcSearch, IcDelete, IcClose, IcScan, IcCamera, IcSlidersH } from '../res/icons';
 const ChevronLeft = IcNavBack, Search = IcSearch, Trash2 = IcDelete, X = IcClose, ScanLine = IcScan, Camera = IcCamera, SlidersHorizontal = IcSlidersH;
 import { useRedBookStore } from '../state';
-import { useRedBookView } from '../data/view';
+import { useRedBookSearchNotes, useRedBookSearchUsers } from '../data/view';
 import { DiscoveryFeed } from './HomePage';
+import { QueryErrorState } from '../components/QueryErrorState';
 import { useRedBookGestures } from '../hooks/useRedBookGestures';
 import { strings, type StringKey } from '../res/strings';
 import { RedBookFlameIcon } from '../res/icons';
+import { routes } from '../routes';
+
+type SearchTab = (typeof routes.search.search.tab)[number];
+type SortKey = (typeof routes.search.search.sort)[number];
 // Helper for Hot Search Rank Colors
 const getRankColor = (index: number) => {
     if (index === 0) return 'text-app-primary'; // Red
@@ -33,23 +38,20 @@ const getTagText = (item: any): StringKey => {
 
 export const SearchPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const view = useRedBookView();
   const history = useRedBookStore(s => s.searchHistory);
   const hotSearch = useRedBookStore(s => s.hotSearch);
   const guessYouLike = useRedBookStore(s => s.guessYouLike);
   const addSearchHistory = useRedBookStore(s => s.addSearchHistory);
   const removeSearchHistory = useRedBookStore(s => s.removeSearchHistory);
   const clearSearchHistory = useRedBookStore(s => s.clearSearchHistory);
-  const feed = useMemo(() => view.feedIds.map(id => view.notesById[id]).filter(Boolean), [view.feedIds, view.notesById]);
-  const users = useMemo(() => view.userIds.map(id => view.usersById[id]).filter(Boolean), [view.userIds, view.usersById]);
-  const { bindTap, bindBack, go, back } = useRedBookGestures();
+  const { bindTap, bindBack, nav, back, bindNav } = useRedBookGestures();
   const s = useRedBookStrings();
   const inputRef = useRef<HTMLInputElement>(null);
   
   const keyword = searchParams.get('q') || '';
-  const activeTab = searchParams.get('tab') || 'searchpage_all';
+  const activeTab = (searchParams.get('tab') || 'searchpage_all') as SearchTab;
   const panelState = searchParams.get('panel');
-  const sortKey = activeTab === 'searchpage_all' ? (searchParams.get('sort') || 'comprehensive') : 'comprehensive';
+  const sortKey = activeTab === 'searchpage_all' ? (searchParams.get('sort') || 'comprehensive') as SortKey : 'comprehensive';
   const isFilterOpen = activeTab === 'searchpage_all' && panelState === 'filter';
   const isSearching = !!keyword;
   
@@ -59,7 +61,7 @@ export const SearchPage: React.FC = () => {
   // Result Page State
   const [activeSubTab, setActiveSubTab] = useState<StringKey>('general');
 
-  const tabs: StringKey[] = ['searchpage_all', 'users', 'products', 'images', 'searchpage_ask'];
+  const tabs: (SearchTab & StringKey)[] = ['searchpage_all', 'users', 'products', 'images', 'searchpage_ask'];
   const subTabs: StringKey[] = ['general', 'latest', 'movie_releases', 'birthday_quotes', 'day_and_night_rotation'];
   const sortOptions = [
       { key: 'comprehensive', label: 'general' as StringKey },
@@ -104,29 +106,22 @@ export const SearchPage: React.FC = () => {
   // Search Logic
   const handleSearch = (key: string = inputValue) => {
       if (!key.trim()) return;
-      const nextParams: Record<string, string> = { q: key, tab: activeTab };
-      if (activeTab === 'searchpage_all') {
-          nextParams.sort = sortKey;
-      }
       // 根据是否已有搜索词选择 push 或 replace
-      const transitionId = keyword ? 'search.query.submit.replace' : 'search.query.submit.push';
-      go(transitionId, nextParams);
+      const search = { q: key, tab: activeTab, sort: activeTab === 'searchpage_all' ? sortKey : undefined };
+      if (keyword) nav.replace(routes.search, {}, { search });
+      else nav.push(routes.search, {}, { search });
       
       addSearchHistory(key);
   };
 
-  const handleTabChange = (tab: string) => {
+  const handleTabChange = (tab: SearchTab) => {
       // Tab switching should replace history so Back button always goes to Landing Page
-      const nextParams: Record<string, string> = { tab };
-      if (tab === 'searchpage_all') {
-          nextParams.sort = sortKey;
-      }
-      go('search.tab.switch', nextParams);
+      nav.replace(routes.search, {}, { search: { panel: null, tab, sort: tab === 'searchpage_all' ? sortKey : undefined }, keep: ['q'] });
   };
 
   const handleOpenFilter = () => {
       if (activeTab !== 'searchpage_all' || isFilterOpen) return;
-      go('search.filter.open', { sort: sortKey });
+      nav.replace(routes.search, {}, { search: { panel: 'filter', sort: sortKey }, keep: ['q', 'tab'] });
   };
 
   const clearSearch = () => {
@@ -140,64 +135,25 @@ export const SearchPage: React.FC = () => {
       });
   };
 
-  // Filtered Results
-  const toNumber = (value?: number | string) => {
-      if (value === undefined) return 0;
-      if (typeof value === 'number') return value;
-      const parsed = Number(String(value).replace(/[^0-9.]/g, ''));
-      return Number.isNaN(parsed) ? 0 : parsed;
-  };
-
-  const searchResults = useMemo(() => {
-      if (!keyword) return [];
-      const lowerKey = keyword.toLowerCase();
-      return feed.filter(note =>
-          note.title.toLowerCase().includes(lowerKey) ||
-          note.content.toLowerCase().includes(lowerKey) ||
-          note.category?.toLowerCase().includes(lowerKey)
-      );
-  }, [keyword, feed]);
-
   useEffect(() => {
       if (!isSearching) return;
       if (!searchParams.get('tab')) {
-          go('search.tab.switch', { tab: 'searchpage_all', sort: sortKey });
+          nav.replace(routes.search, {}, { search: { panel: null, tab: 'searchpage_all', sort: sortKey }, keep: ['q'] });
           return;
       }
       if (activeTab !== 'searchpage_all') return;
       if (isFilterOpen) return;
       if (!sortKey) return;
-      go('search.sort.apply', { sort: sortKey });
-  }, [activeTab, isFilterOpen, isSearching, searchParams, sortKey, go]);
+      nav.replace(routes.search, {}, { search: { panel: null, sort: sortKey }, keep: ['q', 'tab'] });
+  }, [activeTab, isFilterOpen, isSearching, searchParams, sortKey, nav]);
 
-  const sortedResults = useMemo(() => {
-      if (activeTab !== 'searchpage_all') return searchResults;
-      if (searchResults.length === 0) return searchResults;
-      const nextResults = [...searchResults];
-      switch (sortKey) {
-          case 'latest':
-              nextResults.sort((a, b) => b.createdAt - a.createdAt);
-              break;
-          case 'likes':
-              nextResults.sort((a, b) => toNumber(b.likes) - toNumber(a.likes));
-              break;
-          case 'comments':
-              nextResults.sort((a, b) => toNumber(b.comments) - toNumber(a.comments));
-              break;
-          case 'collects':
-              nextResults.sort((a, b) => toNumber(b.collections) - toNumber(a.collections));
-              break;
-          default:
-              break;
-      }
-      return nextResults;
-  }, [activeTab, searchResults, sortKey]);
+  // Matching and sorting run on the device server over the merged notes.
+  const { notes: sortedResults, error: notesError, retry: retryNotes } = useRedBookSearchNotes(
+    keyword,
+    activeTab === 'searchpage_all' ? sortKey : 'comprehensive',
+  );
 
-  const userResults = useMemo(() => {
-      if (!keyword) return [];
-      const lowerKey = keyword.toLowerCase();
-      return users.filter(user => user.name.toLowerCase().includes(lowerKey));
-  }, [keyword, users]);
+  const { users: userResults, error: usersError, retry: retryUsers } = useRedBookSearchUsers(keyword);
 
 
   // --- Render Components ---
@@ -215,7 +171,7 @@ export const SearchPage: React.FC = () => {
                       <div className="min-w-0 flex-1 truncate text-[15px] font-medium text-app-text">{s.recent_searches}</div>
                       {showHistoryDelete ? (
                           <div className="flex flex-shrink-0 items-center gap-4 whitespace-nowrap">
-                               <span className="text-[12px] text-app-text-muted" onClick={clearSearchHistory}>{s.delete_all}</span>
+                               <span className="text-[12px] text-app-text-muted" onClick={() => clearSearchHistory()}>{s.delete_all}</span>
                                <span className="text-[12px] text-app-primary border-l border-[#eee] pl-4" onClick={() => setShowHistoryDelete(false)}>{s.searchpage_done}</span>
                           </div>
                       ) : (
@@ -226,7 +182,7 @@ export const SearchPage: React.FC = () => {
                       {history.map((item, idx) => (
                           <div key={idx} className="relative">
                               <span 
-                                  {...bindTap('search.query.submit.push', { params: { q: item, tab: activeTab }, onTrigger: () => handleSearch(item) })}
+                                  {...bindTap('nav.search', { params: { q: item, tab: activeTab }, onTrigger: () => handleSearch(item) })}
                                   className="inline-block px-3 py-1.5 bg-[#f8f8f8] rounded-full text-[13px] text-app-text max-w-[150px] truncate"
                               >
                                   {item}
@@ -259,7 +215,7 @@ export const SearchPage: React.FC = () => {
                   {guessYouLike?.map((item, idx) => (
                        <span 
                           key={idx}
-                          {...bindTap('search.query.submit.push', { params: { q: item, tab: activeTab }, onTrigger: () => handleSearch(item) })}
+                          {...bindTap('nav.search', { params: { q: item, tab: activeTab }, onTrigger: () => handleSearch(item) })}
                           className="text-[14px] text-app-text truncate"
                       >
                           {item}
@@ -280,7 +236,7 @@ export const SearchPage: React.FC = () => {
                       <div 
                           key={idx} 
                           className="flex items-center justify-between active:opacity-70 cursor-pointer"
-                          {...bindTap('search.query.submit.push', { params: { q: item.keyword, tab: activeTab }, onTrigger: () => handleSearch(item.keyword) })}
+                          {...bindTap('nav.search', { params: { q: item.keyword, tab: activeTab }, onTrigger: () => handleSearch(item.keyword) })}
                       >
                            <div className="flex items-center gap-3 flex-1 min-w-0">
                                <span className={`text-[15px] font-bold w-4 text-center ${getRankColor(idx)}`}>
@@ -316,14 +272,14 @@ export const SearchPage: React.FC = () => {
                           <div
                               key={tab}
                               className={`relative flex h-full flex-shrink-0 items-center justify-center text-[15px] transition-all ${isActive ? 'font-bold text-app-text' : 'text-[#666]'}`}
-                              {...(isActive ? {} : bindTap('search.tab.switch', { params: { tab } }))}
+                              {...(isActive ? {} : bindNav(routes.search, { search: { panel: null, tab: tab }, keep: ['q'], replace: true }))}
                           >
                               <div className="flex items-center gap-1 whitespace-nowrap">
                                   <span className="whitespace-nowrap">{s[tab]}</span>
                                   {isAllTab && (
                                       <span
                                           className={`flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full ${canOpenFilter ? 'text-app-text-muted' : 'text-[#cfcfcf]'}`}
-                                          {...(canOpenFilter ? bindTap('search.filter.open', { stopPropagation: true, onTrigger: handleOpenFilter }) : {})}
+                                          {...(canOpenFilter ? bindTap('nav.search', { stopPropagation: true, onTrigger: handleOpenFilter }) : {})}
                                       >
                                           <SlidersHorizontal size={14} />
                                       </span>
@@ -361,7 +317,7 @@ export const SearchPage: React.FC = () => {
                               return (
                                   <div
                                       key={option.key}
-                                      {...bindTap('search.sort.switch', { params: { sort: option.key }, onTrigger: () => go('search.sort.apply', { sort: option.key }) })}
+                                      {...bindTap('nav.search', { params: { sort: option.key }, onTrigger: () => nav.replace(routes.search, {}, { search: { panel: null, sort: option.key as SortKey }, keep: ['q', 'tab'] }) })}
                                       className={`px-4 py-2 rounded-[10px] text-[14px] ${isSelected ? 'bg-[#fde8eb] text-app-primary font-medium' : 'bg-[#f5f5f5] text-app-text'}`}
                                   >
                                       {s[option.label]}
@@ -426,7 +382,7 @@ export const SearchPage: React.FC = () => {
                       <div className="h-5 w-px bg-gray-200" />
                       <div
                         className="flex items-center gap-2"
-                        {...bindTap('search.sort.apply', { params: { sort: sortKey }, onTrigger: () => go('search.sort.apply', { sort: sortKey }) })}
+                        {...bindTap('nav.search', { params: { sort: sortKey }, onTrigger: () => nav.replace(routes.search, {}, { search: { panel: null, sort: sortKey }, keep: ['q', 'tab'] }) })}
                       >
                           <span className="text-[16px]">˄</span>
                           <span>{s.collapse}</span>
@@ -434,7 +390,7 @@ export const SearchPage: React.FC = () => {
                   </div>
                   <div
                     className="flex-1 bg-black/30"
-                    {...bindTap('search.sort.apply', { params: { sort: sortKey }, onTrigger: () => go('search.sort.apply', { sort: sortKey }) })}
+                    {...bindTap('nav.search', { params: { sort: sortKey }, onTrigger: () => nav.replace(routes.search, {}, { search: { panel: null, sort: sortKey }, keep: ['q', 'tab'] }) })}
                   />
               </div>
           )}
@@ -447,7 +403,12 @@ export const SearchPage: React.FC = () => {
           >
               {activeTab === 'searchpage_all' && (
                   sortedResults.length > 0 ? (
-                      <DiscoveryFeed feed={sortedResults} />
+                      <>
+                          {notesError && <QueryErrorState compact onRetry={retryNotes} />}
+                          <DiscoveryFeed feed={sortedResults} />
+                      </>
+                  ) : notesError ? (
+                      <QueryErrorState onRetry={retryNotes} />
                   ) : (
                       <div className="py-20 text-center text-gray-400 text-sm">
                           {s.no_related_content_found}
@@ -457,25 +418,32 @@ export const SearchPage: React.FC = () => {
 
               {activeTab === 'users' && (
                   <div className="flex flex-col bg-app-surface">
-                      {userResults.length > 0 ? userResults.map(user => (
-                          <div
-                              key={user.id}
-                              className="flex items-center justify-between gap-3 border-b border-gray-50 p-4"
-                              {...bindTap('user.open', { params: { userId: user.id } })}
-                          >
-                              <div className="flex min-w-0 flex-1 items-center gap-3">
-                                  <img src={user.avatar} className="w-[50px] h-[50px] rounded-full object-cover border border-gray-100" />
-                                  <div className="flex min-w-0 flex-col gap-0.5">
-                                      <div className="truncate text-[16px] text-app-text">{user.name}</div>
-                                      <div className="truncate text-[12px] text-app-text-muted">{s.followers} {Number(user.followers) > 9999 ? (Number(user.followers)/10000).toFixed(1) + s.k : user.followers}</div>
-                                      <div className="truncate text-[12px] text-app-text-muted">{s.rednote_id_2} {user.id}</div>
+                      {userResults.length > 0 ? (
+                          <>
+                              {usersError && <QueryErrorState compact onRetry={retryUsers} />}
+                              {userResults.map(user => (
+                                  <div
+                                      key={user.id}
+                                      className="flex items-center justify-between gap-3 border-b border-gray-50 p-4"
+                                      {...bindNav(routes.user, { params: { userId: user.id } })}
+                                  >
+                                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                                          <img src={user.avatar} className="w-[50px] h-[50px] rounded-full object-cover border border-gray-100" />
+                                          <div className="flex min-w-0 flex-col gap-0.5">
+                                              <div className="truncate text-[16px] text-app-text">{user.name}</div>
+                                              <div className="truncate text-[12px] text-app-text-muted">{s.followers} {Number(user.followers) > 9999 ? (Number(user.followers)/10000).toFixed(1) + s.k : user.followers}</div>
+                                              <div className="truncate text-[12px] text-app-text-muted">{s.rednote_id_2} {user.id}</div>
+                                          </div>
+                                      </div>
+                                      <button className="min-w-[72px] flex-shrink-0 whitespace-nowrap rounded-full border border-app-primary px-5 py-1.5 text-[13px] font-medium text-app-primary">
+                                          {s.following}
+                                      </button>
                                   </div>
-                              </div>
-                              <button className="min-w-[72px] flex-shrink-0 whitespace-nowrap rounded-full border border-app-primary px-5 py-1.5 text-[13px] font-medium text-app-primary">
-                                  {s.following}
-                              </button>
-                          </div>
-                      )) : (
+                              ))}
+                          </>
+                      ) : usersError ? (
+                          <QueryErrorState onRetry={retryUsers} />
+                      ) : (
                           <div className="py-20 text-center text-gray-400 text-sm">
                               {s.no_users_found}
                           </div>
@@ -525,14 +493,14 @@ export const SearchPage: React.FC = () => {
         
         {keyword ? (
             <button
-                {...bindTap('search.query.submit.replace', { params: { q: inputValue, tab: activeTab, sort: sortKey }, onTrigger: () => handleSearch() })}
+                {...bindTap('nav.search', { params: { q: inputValue, tab: activeTab, sort: sortKey }, onTrigger: () => handleSearch() })}
                 className="px-1 text-[15px] font-medium text-app-text active:opacity-60 flex-shrink-0 whitespace-nowrap"
             >
                 {s.search}
             </button>
         ) : (
             <button
-                {...bindTap('search.query.submit.push', { params: { q: inputValue, tab: activeTab, sort: sortKey }, onTrigger: () => handleSearch() })}
+                {...bindTap('nav.search', { params: { q: inputValue, tab: activeTab, sort: sortKey }, onTrigger: () => handleSearch() })}
                 className="px-1 text-[15px] font-medium text-app-text active:opacity-60 flex-shrink-0 whitespace-nowrap"
             >
                 {s.search}

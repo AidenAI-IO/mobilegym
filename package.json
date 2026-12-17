@@ -1,7 +1,7 @@
 {
   "name": "mobile-gym",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -10,17 +10,15 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint os/ apps/ && node scripts/lint_store_getters.mjs",
+    "lint": "eslint os/ apps/ system/ device/ && node scripts/lint_store_getters.mjs",
     "build:web-css": "tailwindcss -i web/tailwind.input.css -o web/tailwind.css --minify",
     "watch:web-css": "tailwindcss -i web/tailwind.input.css -o web/tailwind.css --watch"
   },
   "dependencies": {
     "@googlemaps/js-api-loader": "^2.0.2",
-    "@sqlite.org/sqlite-wasm": "^3.53.0-build1",
     "@tanstack/react-virtual": "^3.13.19",
     "@types/google.maps": "^3.58.1",
     "immer": "^11.1.4",
-    "leaflet": "^1.9.4",
     "lucide-react": "^0.561.0",
     "qrcode": "^1.5.4",
     "react": "^19.2.3",

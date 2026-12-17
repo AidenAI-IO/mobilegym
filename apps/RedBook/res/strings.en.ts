@@ -496,6 +496,11 @@ export const stringsEn: Partial<Record<StringKey, string>> = {
   popular_slimming_outfits: 'Popular: "Slimming Outfits"',
   slimming_outfits: 'Slimming Outfits',
   which_in_app_notification_banners_to_receive: 'Which in-app notification banners to receive',
+  edit_title_prefix: 'Edit ',
+  save: 'Save',
+  change_cover: 'Change cover',
+  change_avatar: 'Change avatar',
+  name_rule: 'Use 2-24 characters, without invalid characters such as @<>/.',
   enter_new_image_url: 'Enter new image URL',
   shanghai: 'Shanghai',
   k: 'K',
@@ -548,4 +553,6 @@ export const stringsEn: Partial<Record<StringKey, string>> = {
   followed: 'Followed',
   everyone_searching: 'Everyone is searching: "Slimming Outfits"',
   english: 'English',
+  load_failed: 'Failed to load. Please try again.',
+  retry: 'Retry',
 };

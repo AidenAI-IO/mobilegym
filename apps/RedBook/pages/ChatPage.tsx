@@ -5,7 +5,7 @@ import { useParams } from 'react-router-dom';
 import { IcNavBack, IcMore, IcRefresh } from '../res/icons';
 const ChevronLeft = IcNavBack, MoreHorizontal = IcMore, RotateCcw = IcRefresh;
 import { useRedBookStore } from '../state';
-import { useRedBookView } from '../data/view';
+import { useRedBookUser } from '../data/view';
 import { useShallow } from 'zustand/react/shallow';
 import { useRedBookGestures } from '../hooks/useRedBookGestures';
 import { KeyboardService } from '../../../os/keyboard/KeyboardService';
@@ -15,6 +15,7 @@ import { useLocale } from '@/apps/RedBook/locale';
 import voiceIcon from '../assets/chat/voice.png';
 import emojiIcon from '../assets/chat/emoji.png';
 import moreIcon from '../assets/chat/more.png';
+import { routes } from '../routes';
 
 type DisplayMessage = {
   id: string;
@@ -91,9 +92,9 @@ export const ChatPage: React.FC = () => {
     sendMessage: s.sendMessage,
     chats: s.chats,
   })));
-  const view = useRedBookView();
-  const { bindTap, bindBack } = useRedBookGestures();
-  const targetUser = userId ? (userId === user.id ? user : view.usersById[userId]) : undefined;
+  const { bindNav, bindBack } = useRedBookGestures();
+  const { user: otherUser } = useRedBookUser(userId && userId !== user.id ? userId : undefined);
+  const targetUser = userId ? (userId === user.id ? user : otherUser ?? undefined) : undefined;
   
   // Find existing chat or start empty
   const currentChat = chats.find(c => c.userId === userId);
@@ -106,10 +107,11 @@ export const ChatPage: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: instant ? 'auto' : 'smooth' });
   };
 
+  // Re-run once the other user has loaded: before that the message list isn't rendered.
+  const targetLoaded = Boolean(targetUser);
   useLayoutEffect(() => {
     scrollToBottom(true);
-
-  }, [currentChat?.messages]);
+  }, [currentChat?.messages, targetLoaded]);
 
   useEffect(() => {
     return KeyboardService.subscribe(() => {
@@ -141,7 +143,11 @@ export const ChatPage: React.FC = () => {
       noteData: undefined as { image: string; title: string; authorAvatar: string; author: string } | undefined
   })), [currentChat?.messages, user.id]);
 
-  if (!targetUser) return <div className="h-full flex items-center justify-center">{s.user_not_found}</div>;
+  if (!targetUser) {
+    // Still loading the other user: blank, not "not found".
+    if (otherUser === undefined) return <div className="h-full bg-app-surface" />;
+    return <div className="h-full flex items-center justify-center">{s.user_not_found}</div>;
+  }
 
   return (
     <div className="h-full flex flex-col bg-app-surface">
@@ -160,7 +166,7 @@ export const ChatPage: React.FC = () => {
               size={24}
               className="text-app-text cursor-pointer"
               strokeWidth={2}
-              {...(bindTap('chat.settings.open', { params: { userId: userId || '' } }) as unknown as Record<string, unknown>)}
+              {...(bindNav(routes.chatSettings, { params: { userId: userId || '' } }) as unknown as Record<string, unknown>)}
           />
       </div>
 

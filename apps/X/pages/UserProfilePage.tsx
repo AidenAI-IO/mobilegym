@@ -1,37 +1,38 @@
 import React from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useLocation } from 'react-router-dom';
 import { useLocale } from '@/os/locale';
 import { IcCalendar, IcBalloon, IcClose, IcLocation, IcRepost, IcStar, IcTabNotifications, IcUserMinus } from '../res/icons';
 import { useXStore, selectEffectiveFollowedSet } from '../state';
-import { useXAllUsers, useXRepliesLoaded, useXUserProfilePosts, useXUserReplies } from '../data/view';
+import { useXUserProfilePosts, useXUserQuery, useXUserReplies } from '../data/view';
 import { useXGestures } from '../hooks/useXGestures';
 import { useXStrings } from '../hooks/useXStrings';
 import { XImage } from '../components/XMedia';
 import { BookmarkToast } from '../components/BookmarkToast';
-import { XRetweetSheet } from '../components/XRetweetSheet';
+import { XRetweetSheet, useRetweetSheetPostId } from '../components/XRetweetSheet';
 import { XTimelinePostCard } from '../components/XTimelinePostCard';
 import { useElementHeight } from '../hooks/useElementHeight';
 import { shouldShowProfileTopBar } from '../utils/topBarVisibility';
+import { routes } from '../routes';
 
 export const UserProfilePage: React.FC = () => {
   const { id } = useParams();
-  const users = useXAllUsers();
+  const { user: profileUser, loading: userLoading } = useXUserQuery(id || '');
   const userPosts = useXUserProfilePosts(id || '', 80);
   const toggleFollow = useXStore(s => s.toggleFollow);
   const followedSet = useXStore(selectEffectiveFollowedSet);
-  const ensureRepliesLoaded = useXStore(s => s.ensureRepliesLoaded);
-  const repliesLoaded = useXRepliesLoaded();
-  const rawUserReplies = useXUserReplies(id || '', 80);
+  const { items: rawUserReplies, loading: userRepliesLoading } = useXUserReplies(id || '', 80);
   const toggleRetweet = useXStore(s => s.toggleRetweet);
-  const { bindBack, bindTap, go } = useXGestures();
+  const { bindBack, bindTap, nav, bindNav } = useXGestures();
   const s = useXStrings();
   const locale = useLocale();
 
-  const user = (id ? users[id] : undefined) ?? null;
+  const user = profileUser ?? null;
   const isFollowing = (userId: string) => followedSet.has(userId);
   const isFollowed = id ? isFollowing(id) : false;
-  const [showFollowMenu, setShowFollowMenu] = React.useState(false);
-  const [retweetMenuPostId, setRetweetMenuPostId] = React.useState<string | null>(null);
+  // The unfollow menu lives in the URL (?sheet=followMenu): system back closes it.
+  const showFollowMenu = new URLSearchParams(useLocation().search).get('sheet') === 'followMenu';
+  const retweetMenuPostId = useRetweetSheetPostId();
+  const openRetweetMenu = (postId: string) => nav.push(routes.user, { id: id as string }, { search: { sheet: 'retweet', sheetPostId: postId } });
   const [showBookmarkToast, setShowBookmarkToast] = React.useState(false);
   const [activeTab, setActiveTab] = React.useState<'posts' | 'replies' | 'subs' | 'videos' | 'photos' | 'articles'>('posts');
   const rootRef = React.useRef<HTMLDivElement | null>(null);
@@ -42,13 +43,8 @@ export const UserProfilePage: React.FC = () => {
   const topBarHeight = useElementHeight(topBarRef, 96);
   const [isTopBarVisible, setIsTopBarVisible] = React.useState(false);
 
-  // Loading 派生于 activeTab + repliesLoaded; effect 只触发懒加载, 不维护额外 state。
-  const repliesLoading = activeTab === 'replies' && !!id && !repliesLoaded;
-
-  React.useEffect(() => {
-    if (!repliesLoading) return;
-    ensureRepliesLoaded().catch(() => {});
-  }, [ensureRepliesLoaded, repliesLoading]);
+  // Loading 派生于 activeTab + 回复查询状态。
+  const repliesLoading = activeTab === 'replies' && !!id && userRepliesLoading;
 
   const measureThreshold = React.useCallback(() => {
     const scrollEl = scrollElRef.current;
@@ -89,14 +85,14 @@ export const UserProfilePage: React.FC = () => {
       scrollEl.removeEventListener('scroll', updateVisibility);
       window.removeEventListener('resize', measureThreshold);
     };
-  }, [measureThreshold]);
+    // `user`: the page root renders only once the profile is known (users load asynchronously).
+  }, [measureThreshold, user]);
 
   const userReplies = React.useMemo(() => {
     if (activeTab !== 'replies' || !id || !user) return [];
-    if (!repliesLoaded && repliesLoading) return [];
-    if (!repliesLoaded) return [];
+    if (repliesLoading) return [];
     return rawUserReplies;
-  }, [activeTab, id, rawUserReplies, repliesLoaded, repliesLoading, user]);
+  }, [activeTab, id, rawUserReplies, repliesLoading, user]);
 
   const tabs = [
     { id: 'posts', label: s.profile_tab_posts },
@@ -114,9 +110,10 @@ export const UserProfilePage: React.FC = () => {
           <div className="w-8 h-8 bg-white/70 rounded-full flex items-center justify-center cursor-pointer" {...bindBack()}>
             ←
           </div>
-          <div className="font-bold text-lg">{s.user_not_found_title}</div>
+          {/* 资料还在加载时只留返回按钮, 不闪 "用户不存在" */}
+          {!userLoading && <div className="font-bold text-lg">{s.user_not_found_title}</div>}
         </div>
-        <div className="text-gray-400 mt-6">{s.user_not_found_desc}</div>
+        {!userLoading && <div className="text-gray-400 mt-6">{s.user_not_found_desc}</div>}
       </div>
     );
   }
@@ -179,7 +176,7 @@ export const UserProfilePage: React.FC = () => {
                 onTrigger: () => {
                   if (!id) return;
                   if (isFollowed) {
-                    setShowFollowMenu(true);
+                    nav.push(routes.user, { id }, { search: { sheet: 'followMenu' } });
                   } else {
                     toggleFollow(id);
                   }
@@ -223,11 +220,11 @@ export const UserProfilePage: React.FC = () => {
         </div>
 
         <div className="mt-3 flex items-center gap-4 text-sm">
-          <div className="cursor-pointer active:opacity-50" onClick={() => go('connections.open', { id: id!, type: 'following' })}>
+          <div className="cursor-pointer active:opacity-50" {...bindNav(routes.connections, { params: { id: id! }, search: { type: 'following' } })}>
             <span className="font-bold text-app-text">{user.following}</span>{' '}
             <span className="text-gray-500">{s.profile_following_label}</span>
           </div>
-          <div className="cursor-pointer active:opacity-50" onClick={() => go('connections.open', { id: id!, type: 'followers' })}>
+          <div className="cursor-pointer active:opacity-50" {...bindNav(routes.connections, { params: { id: id! }, search: { type: 'followers' } })}>
             <span className="font-bold text-app-text">{user.followers}</span>{' '}
             <span className="text-gray-500">{s.profile_followers_label}</span>
           </div>
@@ -275,12 +272,12 @@ export const UserProfilePage: React.FC = () => {
               <div
                 key={reply.id}
                 className="border-b border-app-border p-4 active:bg-black/5 cursor-pointer transition-colors"
-                {...bindTap('post.open', { params: { id: reply.id } })}
+                {...bindNav(routes.status, { params: { id: reply.id } })}
               >
                 {parent && (
                   <div className="flex mb-1 relative">
                     <div className="flex flex-col items-center mr-3 w-10 shrink-0 relative">
-                      <div className="w-8 h-8 rounded-full bg-gray-200 overflow-hidden shrink-0 cursor-pointer z-10" {...bindTap('user.open.fromPost', { params: { id: parent.authorId }, stopPropagation: true })}>
+                      <div className="w-8 h-8 rounded-full bg-gray-200 overflow-hidden shrink-0 cursor-pointer z-10" {...bindNav(routes.user, { params: { id: parent.authorId }, stopPropagation: true })}>
                         {parent.author?.avatar ? <XImage src={parent.author.avatar} alt={parent.author.name} className="w-full h-full object-cover" /> : null}
                       </div>
                       <div className="w-0.5 bg-gray-300 absolute left-1/2 -translate-x-1/2 top-8 -bottom-4 z-0" />
@@ -296,7 +293,7 @@ export const UserProfilePage: React.FC = () => {
                   </div>
                 )}
                 <div className="flex relative z-10">
-                  <div className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden shrink-0 cursor-pointer relative z-10" {...bindTap('user.open.fromPost', { params: { id: reply.authorId }, stopPropagation: true })}>
+                  <div className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden shrink-0 cursor-pointer relative z-10" {...bindNav(routes.user, { params: { id: reply.authorId }, stopPropagation: true })}>
                     {user.avatar ? <XImage src={user.avatar} alt={user.name} className="w-full h-full object-cover" /> : null}
                   </div>
                   <div className="flex-1">
@@ -353,7 +350,7 @@ export const UserProfilePage: React.FC = () => {
                     </div>
                   ) : null
                 }
-                onRetweetTrigger={setRetweetMenuPostId}
+                onRetweetTrigger={openRetweetMenu}
                 onBookmarkAdded={() => setShowBookmarkToast(true)}
               />
             ));
@@ -363,11 +360,11 @@ export const UserProfilePage: React.FC = () => {
 
       {showFollowMenu && (
         <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
-          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setShowFollowMenu(false)} />
+          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" {...bindBack()} />
           <div className="relative bg-white text-black w-full max-w-sm rounded-t-2xl sm:rounded-2xl overflow-hidden animate-in slide-in-from-bottom-10 fade-in-0 duration-200">
             <div className="p-4 border-b border-gray-100 flex items-center justify-between">
               <div className="font-bold text-lg">{`@${user.id}`}</div>
-              <button onClick={() => setShowFollowMenu(false)} className="p-1 rounded-full hover:bg-gray-100" aria-label={s.follow_menu_close_aria_label}>
+              <button {...bindBack()} className="p-1 rounded-full hover:bg-gray-100" aria-label={s.follow_menu_close_aria_label}>
                 <IcClose size={20} />
               </button>
             </div>
@@ -397,10 +394,12 @@ export const UserProfilePage: React.FC = () => {
 
               <button
                 className="w-full flex items-center gap-3 p-3 hover:bg-red-50 rounded-xl text-left transition-colors text-red-600"
-                onClick={() => {
-                  if (id) toggleFollow(id);
-                  setShowFollowMenu(false);
-                }}
+                {...bindTap({ kind: 'action', id: 'x.user.unfollow' }, {
+                  onTrigger: () => {
+                    if (id) toggleFollow(id);
+                    nav.back();
+                  },
+                })}
               >
                 <div className="w-10 h-10 rounded-full bg-red-50 flex items-center justify-center">
                   <IcUserMinus size={20} />
@@ -412,15 +411,7 @@ export const UserProfilePage: React.FC = () => {
         </div>
       )}
 
-      <XRetweetSheet
-        postId={retweetMenuPostId}
-        onClose={() => setRetweetMenuPostId(null)}
-        onRetweet={toggleRetweet}
-        onQuote={(postId) => {
-          go('compose.open', { quotedPostId: postId });
-        }}
-        onViewActivity={(postId) => go('status.activity.open', { id: postId })}
-      />
+      <XRetweetSheet postId={retweetMenuPostId} onRetweet={toggleRetweet} />
 
       <BookmarkToast visible={showBookmarkToast} onClose={() => setShowBookmarkToast(false)} />
     </div>

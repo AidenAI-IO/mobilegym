@@ -7,6 +7,7 @@ This module decouples component creation from the Runner logic.
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from typing import Optional, Any, Union, TYPE_CHECKING, cast
 
@@ -24,8 +25,44 @@ def _as_runner_config(config: ConfigType) -> "RunnerConfig":
     return RunnerConfig.from_args(cast(argparse.Namespace, config))
 
 
+# Agents that never call a model (replay re-issues recorded responses).
+_MODEL_FREE_AGENTS = {"human", "replay"}
+
+
+def _env_seed(config: Any) -> Optional[int]:
+    """Base seed for in-app randomness: --env-seed, else --sample-seed."""
+    seed = getattr(config, "env_seed", None)
+    return seed if seed is not None else getattr(config, "sample_seed", None)
+
+
+def resolve_sim_time(config: Any) -> Any:
+    """--sim-time for the env: None (real time), one start time, or {task_id: time}.
+
+    ``replay`` (the default for --agent replay) boots each episode at the time
+    its recording booted, so date-dependent instructions and screens match.
+    """
+    value = getattr(config, "sim_time", None)
+    if value is None:
+        value = "replay" if getattr(config, "agent", None) == "replay" else "real"
+    if value == "real":
+        return None
+    if value == "replay":
+        import os
+        from pathlib import Path
+        from bench_env.agent.replay import REPLAY_DIR_ENV, recorded_start_times
+        root = os.environ.get(REPLAY_DIR_ENV)
+        if not root:
+            raise ValueError(f"--sim-time replay needs {REPLAY_DIR_ENV} pointing at a recorded run")
+        return recorded_start_times(Path(root))
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    from datetime import datetime
+    datetime.fromisoformat(value)  # fail early on a malformed time
+    return value
+
+
 def create_llm(config: ConfigType) -> Any:
-    """Create LLM client."""
+    """Create LLM client (None for model-free agents run without model flags)."""
     from bench_env.llm import LLMClient
     config = _as_runner_config(config)
     
@@ -34,6 +71,8 @@ def create_llm(config: ConfigType) -> Any:
     api_key = getattr(config, "model_api_key", None)
     
     if not base_url or not model:
+        if getattr(config, "agent", None) in _MODEL_FREE_AGENTS:
+            return None
         raise ValueError("--model-base-url and --model-name required")
     infer_timeout = getattr(config, "infer_timeout", 300.0)
     return LLMClient(
@@ -58,7 +97,7 @@ def create_agent(config: ConfigType, llm: Any = None) -> Any:
     if agent_cls is HumanAgent:
         return agent_cls(AgentConfig(verbose=verbose))
 
-    if llm is None:
+    if llm is None and agent_name not in _MODEL_FREE_AGENTS:
         raise ValueError("LLM required for AI agents")
 
     model_args = {}
@@ -85,6 +124,16 @@ def get_agent_name(config: ConfigType) -> str:
     config = _as_runner_config(config)
     agent_name = getattr(config, "agent", "unknown")
     return get_agent_class(agent_name).__name__
+
+
+def should_capture_screenshots(config: ConfigType) -> bool:
+    """Skip Playwright JPEG capture only when nothing consumes screenshots."""
+    config = _as_runner_config(config)
+    return not (
+        getattr(config, "agent", None) == "replay"
+        and getattr(config, "no_save_trajectory", False)
+        and getattr(config, "judge_mode", "auto") == "state"
+    )
 
 
 async def create_env(config: ConfigType) -> Any:
@@ -128,12 +177,20 @@ async def create_env(config: ConfigType) -> Any:
             proxy=proxy,
             coord_space=coord_space,
             delay_after_action=delay,
+            settle=getattr(config, "settle", "fixed"),
+            env_seed=_env_seed(config),
+            sim_time=resolve_sim_time(config),
+            capture_screenshots=should_capture_screenshots(config),
             verbose=verbose,
             viewport_size=(360, 800),
             physical_size=physical_size,
             device_scale_factor=3,
         )
-        await env.start()
+        try:
+            await env.start()
+        except (Exception, asyncio.CancelledError):
+            await env.close()
+            raise
         return env
 
 

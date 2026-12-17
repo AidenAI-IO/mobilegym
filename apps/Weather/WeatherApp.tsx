@@ -1,10 +1,12 @@
-import React, { useEffect, useState, useRef, useContext, useCallback, useMemo } from 'react';
-import { MemoryRouter, useNavigate, useLocation, useSearchParams, UNSAFE_NavigationContext, Routes, Route } from 'react-router-dom';
+import React, { useEffect, useLayoutEffect, useState, useRef, useContext, useCallback, useMemo } from 'react';
+import { MemoryRouter, useNavigate, useLocation, useSearchParams, UNSAFE_NavigationContext, Route } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { getWeatherBundle } from './services/weatherService';
 import type { WeatherBundle } from './types';
 import * as LocationService from '../../os/LocationService';
 import { reverseGeocode } from '../../os/LocationService';
-import { findLibraryLocationName, saveToLibrary } from './utils/weatherLibrary';
+import { findLibraryLocationName } from './utils/weatherLibrary';
+import { useWeatherEntries } from './data/loader';
 import {
   WeatherNow,
   WeatherDaily,
@@ -55,9 +57,10 @@ import WeatherDynamicBackground from './components/WeatherDynamicBackground';
 import { normalizeAqiLevel, getAqiLevelLabel } from './utils/airQuality';
 import { getLocalizedMinutelySummary, getLocalizedWeatherText } from './utils/localizedText';
 import { getLocalizedLocationName, getLocalizedWeatherCityName } from './utils/cityNames';
+import { routes } from './routes';
 
 // 城市来源说明：
-// - 主页面与城市管理页统一从 localStorage 单键 `weather` 恢复城市列表
+// - 主页面与城市管理页统一从 DeviceServer 会话的 `weather` store 恢复城市列表
 // - 若首次启动无状态，则使用 weatherStore 的默认“已添加城市”列表 + 1 个定位页（共 7 页）
 
 // 定位页天气缓存 TTL：与真机实况刷新间隔对齐（30 分钟）。
@@ -76,7 +79,11 @@ interface CityWeatherData {
   minutelySummary: string;
   minutelySub: string;
   loading: boolean;
+  error?: boolean;
 }
+
+const isCompleteBundle = (b: WeatherBundle | undefined | null): b is WeatherBundle =>
+  Boolean(b && b.now && Array.isArray(b.daily) && Array.isArray(b.hourly) && Array.isArray(b.indices) && Array.isArray(b.warnings));
 
 const emptyCityWeatherData = (locationName: string): CityWeatherData => ({
   locationName,
@@ -89,6 +96,7 @@ const emptyCityWeatherData = (locationName: string): CityWeatherData => ({
   minutelySummary: '',
   minutelySub: '',
   loading: true,
+  error: false,
 });
 
 const cityWeatherDataFromBundle = (locationName: string, bundle: WeatherBundle): CityWeatherData => ({
@@ -102,6 +110,7 @@ const cityWeatherDataFromBundle = (locationName: string, bundle: WeatherBundle):
   minutelySummary: bundle.minutely?.summary || '',
   minutelySub: bundle.minutely?.summary ? 'safe_to_go_out' : '',
   loading: false,
+  error: false,
 });
 
 // 城市卡片内容组件（只包含下方卡片部分）
@@ -109,15 +118,33 @@ interface CityCardsProps {
   data: CityWeatherData;
   forecastButtonProps?: React.ButtonHTMLAttributes<HTMLButtonElement>;
   warningRef?: React.Ref<HTMLDivElement>;
+  onRetry?: () => void;
 }
 
-const CityCards: React.FC<CityCardsProps> = ({ data, forecastButtonProps, warningRef }) => {
+const CityCards: React.FC<CityCardsProps> = ({ data, forecastButtonProps, warningRef, onRetry }) => {
   const s = useAppStrings(strings, stringsEn);
+  const { bindTap } = useWeatherGestures();
   const localizedMinutelySummary = getLocalizedMinutelySummary(data.minutelySummary, s);
   if (data.loading) {
     return (
-      <div className="w-full flex-shrink-0 flex items-center justify-center py-20 text-white/60 snap-center">
+      <div className="w-full flex-shrink-0 self-start flex items-center justify-center py-20 text-white/60 snap-center">
         {s.loading}
+      </div>
+    );
+  }
+  if (data.error || !data.weatherNow) {
+    return (
+      <div className="w-full flex-shrink-0 self-start flex flex-col items-center justify-center gap-3 py-20 px-6 text-white/80 snap-center">
+        <div className="text-sm">{s.load_failed}</div>
+        {onRetry && (
+          <button
+            type="button"
+            {...bindTap<HTMLButtonElement>({ kind: 'action', id: 'weather.entries.retry' }, { onTrigger: onRetry })}
+            className="px-5 py-2 rounded-full bg-white/20 backdrop-blur-md text-white text-sm font-medium active:bg-white/30"
+          >
+            {s.retry}
+          </button>
+        )}
       </div>
     );
   }
@@ -218,34 +245,25 @@ const WeatherNavigationHandler: React.FC = () => {
 };
 
 const WeatherContent: React.FC = () => {
-  const { bindTap, go, back } = useWeatherGestures();
+  const { bindNav, nav, back } = useWeatherGestures();
   const [searchParams] = useSearchParams();
   const isMenuOpen = searchParams.get('menu') === 'more';
   const s = useAppStrings(strings, stringsEn);
 
   const weatherState = useWeatherStore();
+  const { data: resolvedEntries, loading: entriesLoading, error: entriesError, retry: retryEntries } = useWeatherEntries();
+  const [cityFetchRetryNonce, setCityFetchRetryNonce] = useState(0);
   const tempUnit = weatherState.settings.tempUnit;
-  const setWeatherState = (updater: (prev: typeof weatherState) => typeof weatherState) => {
-    useWeatherStore.setState(updater(useWeatherStore.getState()), true);
-  };
-
   const savedCities = weatherState.savedCities;
 
   // 当前页面索引：0=定位，1+=已添加城市
-  const initialIndex = (() => {
-    if (weatherState.selectedCityId === 'located') return 0;
-    const idx = savedCities.findIndex((c) => c.id === weatherState.selectedCityId);
-    if (idx >= 0) return idx + 1;
-    return 0;
-  })();
-  const [currentIndex, setCurrentIndex] = useState(() => initialIndex);
+  const currentIndex = savedCities.findIndex(city => city.id === weatherState.selectedCityId) + 1;
   // 水平滚动进度 0-1（用于温度淡出效果）
   const [scrollProgress, setScrollProgress] = useState(0);
   // 垂直滚动折叠进度 0-1（用于 CollapsingToolbar 效果）
   const [collapseProgress, setCollapseProgress] = useState(0);
 
   const horizontalScrollRef = useRef<HTMLDivElement>(null);
-  const didInitPageScrollRef = useRef(false);
   const mainContainerRef = useRef<HTMLDivElement>(null);
   const titleBarRef = useRef<HTMLDivElement>(null);
   const activeWarningRef = useRef<HTMLDivElement>(null);
@@ -280,6 +298,7 @@ const WeatherContent: React.FC = () => {
   // 定位页"取定位失败"的提示文案。仅 located 有这个特殊 UX——
   // saved cities fetch 失败时直接停留在空态卡片，没有专门的失败文案。
   const [locatedFailureMessage, setLocatedFailureMessage] = useState<string | null>(null);
+  const inflightCityIdsRef = useRef<Set<string>>(new Set());
 
   const markLoading = useCallback((cityId: string) => {
     setLoadingCityIds(prev => {
@@ -299,30 +318,42 @@ const WeatherContent: React.FC = () => {
     });
   }, []);
 
-  // 派生：定位页 UI 数据。store 是单一事实来源——
-  // state-builder/bench 通过 __SIM__.setState patch bundlesByCityId.located
-  // 时，下面的 useMemo 会重算，UI 立即反映。
+  // 派生：定位页 UI 数据。定位页需先经过 LocationService 校验（或外部 setState 注入 bundlesByCityId.located），
+  // 若有外部部分覆盖则优先使用 device server 合并后的 resolvedEntries.located。
   const locationData = useMemo<CityWeatherData>(() => {
     const stored = weatherState.bundlesByCityId['located'];
-    if (stored?.bundle) {
-      return cityWeatherDataFromBundle(stored.locationName || s.locating, stored.bundle);
+    if (stored) {
+      const mergedBundle = (!entriesLoading ? resolvedEntries?.located?.bundle : undefined)
+        ?? (isCompleteBundle(stored.bundle) ? stored.bundle : undefined);
+      if (mergedBundle) {
+        const locName = stored.locationName || resolvedEntries?.located?.locationName || s.locating;
+        return cityWeatherDataFromBundle(locName, mergedBundle);
+      }
     }
     if (locatedFailureMessage) {
-      return { ...emptyCityWeatherData(locatedFailureMessage), loading: false };
+      return { ...emptyCityWeatherData(locatedFailureMessage), loading: false, error: true };
     }
-    return { ...emptyCityWeatherData(s.locating), loading: loadingCityIds.has('located') };
-  }, [weatherState.bundlesByCityId, loadingCityIds, locatedFailureMessage, s.locating]);
+    const queryFailed = Boolean(entriesError) && !entriesLoading;
+    const isLoading = loadingCityIds.has('located');
+    return { ...emptyCityWeatherData(s.locating), loading: isLoading, error: queryFailed && !isLoading };
+  }, [weatherState.bundlesByCityId, resolvedEntries, entriesLoading, entriesError, loadingCityIds, locatedFailureMessage, s.locating]);
 
-  // 派生：已添加城市的 UI 数据。
+  // 派生：已添加城市的 UI 数据（直接走 device server 预加载/合并结果，无二次物化）。
   const citiesData = useMemo<CityWeatherData[]>(() => {
     return savedCities.map((city) => {
       const stored = weatherState.bundlesByCityId[city.id];
-      if (stored?.bundle) {
-        return cityWeatherDataFromBundle(city.name, stored.bundle);
+      const mergedBundle = (!entriesLoading ? resolvedEntries?.[city.id]?.bundle : undefined)
+        ?? (isCompleteBundle(stored?.bundle) ? stored.bundle : undefined);
+      if (mergedBundle) {
+        return cityWeatherDataFromBundle(city.name, mergedBundle);
       }
-      return { ...emptyCityWeatherData(city.name), loading: loadingCityIds.has(city.id) };
+      const queryFailed = Boolean(entriesError) && !entriesLoading;
+      const isLoading = queryFailed
+        ? inflightCityIdsRef.current.has(city.id)
+        : (loadingCityIds.has(city.id) || entriesLoading);
+      return { ...emptyCityWeatherData(city.name), loading: isLoading, error: queryFailed || !isLoading };
     });
-  }, [savedCities, weatherState.bundlesByCityId, loadingCityIds]);
+  }, [savedCities, weatherState.bundlesByCityId, resolvedEntries, entriesLoading, entriesError, loadingCityIds]);
 
   // 所有页面数据
   const allPagesData = [locationData, ...citiesData];
@@ -335,23 +366,12 @@ const WeatherContent: React.FC = () => {
     ? getLocalizedLocationName(currentData.locationName, s)
     : getLocalizedWeatherCityName(savedCities[currentIndex - 1], s);
 
-  // 首次进入时，让水平容器滚到 currentIndex 对应页（否则会出现“上方上海、下方却是定位页卡片”的错位）
-  useEffect(() => {
+  // 城市管理页和搜索页都能切换城市。返回已挂载的首页时也要对齐预报分页。
+  useLayoutEffect(() => {
     const container = horizontalScrollRef.current;
-    if (!container) return;
-    if (didInitPageScrollRef.current) return;
-
-    const sync = () => {
-      const pageWidth = container.clientWidth;
-      if (pageWidth <= 0) return;
-      const maxIndex = Math.max(0, totalPages - 1);
-      const idx = Math.min(maxIndex, Math.max(0, currentIndex));
-      container.scrollLeft = idx * pageWidth;
-      didInitPageScrollRef.current = true;
-    };
-
-    requestAnimationFrame(sync);
-  }, [currentIndex, totalPages, currentData.loading]);
+    if (!container || container.clientWidth <= 0) return;
+    container.scrollLeft = currentIndex * container.clientWidth;
+  }, [currentIndex, totalPages]);
 
   // 获取单个城市的天气数据
   const fetchCityWeather = useCallback(async (
@@ -371,7 +391,7 @@ const WeatherContent: React.FC = () => {
     let locationName = cityName || '';
 
     if (!cityName) {
-      const libraryName = findLibraryLocationName(lonLat);
+      const libraryName = await findLibraryLocationName(lonLat, cityId);
       if (libraryName) {
         locationName = libraryName;
       } else {
@@ -386,9 +406,6 @@ const WeatherContent: React.FC = () => {
             locationName = districtPart;
           } else if (addr.city) {
             locationName = addr.city;
-          }
-          if (locationName) {
-            saveToLibrary(lonLat, { locationName });
           }
         } catch {
           // ignore
@@ -417,20 +434,11 @@ const WeatherContent: React.FC = () => {
   // 对应 Android 真机的 ViewModel.revalidate()：mount 时跑一次（冷启动）、
   // 进入前台时跑一次（onResume）、currentIndex 变到 0 时跑一次（用户切到定位页）。
   // 三条触发路径调用同一个函数，逻辑只在这一处。
-  // 不引入 cancellation：让 IIFE 跑到底，setStoredBundle 总会写入，render 通过
-  // useMemo 自动同步；并发调用极少（用户操作触发），最坏情况下后到的覆盖前面的。
+  const locatedRequest = useRef(0);
   const revalidateLocated = useCallback(async () => {
     if (currentIndex !== 0) return;
-    let didMarkLoading = false;
-    // 抓一份 entry 引用作为"开始时世界的样子"。fetch 期间如果外部改了 entry
-    // 任意字段（state-builder __SIM__.setState patch bundle/locationName/lonLat/
-    // updatedAt 任意之一、另一次 revalidate 并发完成），写入前会发现
-    // storedNow !== startEntry，放弃覆盖以尊重外部修改。
-    // 注意必须比较整个 entry 引用：deepMerge 仅 patch entry 级字段（如 locationName）
-    // 时不会改 bundle 引用，但会创建新的 entry 引用；setStoredBundle 会整体替换
-    // entry 包括 locationName/lonLat/updatedAt，会覆盖外部 patch。
-    // 这条等价于 refactor B 之前 useEffect 把 bundlesByCityId 放进 deps 提供
-    // 的隐式 cancellation —— 现在改成显式快照对比。
+    const request = ++locatedRequest.current;
+    // A newer GPS fix or a scenario edit takes precedence over this pending request.
     const startEntry = useWeatherStore.getState().bundlesByCityId['located'];
     try {
       const position = await new Promise<GeolocationPosition>((resolve, reject) => {
@@ -439,27 +447,15 @@ const WeatherContent: React.FC = () => {
       const currentLonLat = `${position.coords.longitude},${position.coords.latitude}`;
       const stored = useWeatherStore.getState().bundlesByCityId['located'];
       if (
-        stored?.bundle &&
+        isCompleteBundle(stored?.bundle) &&
         stored.lonLat === currentLonLat &&
         isBundleFresh(stored, LOCATED_WEATHER_TTL_MS)
       ) {
         return;
       }
-      didMarkLoading = true;
       markLoading('located');
-      const res = await fetchCityWeather(position.coords.longitude, position.coords.latitude);
-      // 写入前再次确认 entry 没被外部覆盖：startEntry 是 fetch 启动时的整个 entry
-      // 引用快照，storedNow 是当前 store 里的 entry 引用。引用相同代表 fetch 期间
-      // 无人修改，正常写入；引用不同代表 state-builder __SIM__.setState 或另一次
-      // revalidate 已经改写过任一字段（bundle / locationName / lonLat / updatedAt
-      // 都算），放弃这次写入以尊重外部修改。
-      // 冷启动情形（startEntry === undefined 且 storedNow === undefined）下
-      // undefined === undefined，正常写入；冷启动期间外部抢先写入则
-      // undefined !== entry，正确跳过。
-      const storedNow = useWeatherStore.getState().bundlesByCityId['located'];
-      if (storedNow !== startEntry) {
-        return;
-      }
+      const res = await fetchCityWeather(position.coords.longitude, position.coords.latitude, undefined, 'located');
+      if (request !== locatedRequest.current || useWeatherStore.getState().bundlesByCityId.located !== startEntry) return;
       useWeatherStore.setState(
         setStoredBundle(useWeatherStore.getState(), 'located', {
           lonLat: res.lonLat,
@@ -470,6 +466,7 @@ const WeatherContent: React.FC = () => {
       );
       setLocatedFailureMessage(null);
     } catch (error) {
+      if (request !== locatedRequest.current) return;
       console.error('Failed to fetch location weather', error);
       // 取定位失败：仅在没有缓存可展示时才落到"定位失败"文案，
       // 否则保留旧缓存继续渲染（render 派生会读 stored.locationName）。
@@ -478,9 +475,7 @@ const WeatherContent: React.FC = () => {
         setLocatedFailureMessage(s.location_failed);
       }
     } finally {
-      if (didMarkLoading) {
-        clearLoading('located');
-      }
+      if (request === locatedRequest.current) clearLoading('located');
     }
   }, [currentIndex, fetchCityWeather, markLoading, clearLoading, s.location_failed]);
 
@@ -490,16 +485,31 @@ const WeatherContent: React.FC = () => {
   }, [revalidateLocated]);
 
   // 路径 2：App 回到前台（真机 onResume 语义）—— 用户改完 device-location 后
-  // 点 Weather 卡片回前台时，这里会触发 revalidate 重取。
+  // 点 Weather 卡片回前台时，这里会触发 revalidate 重取，并恢复水平分页对齐。
   useEffect(() => {
     return AppLifecycle.subscribe(manifest.id, (event) => {
-      if (event === 'foreground') revalidateLocated();
+      if (event === 'foreground') {
+        const container = horizontalScrollRef.current;
+        if (container && container.clientWidth > 0) {
+          container.scrollLeft = currentIndex * container.clientWidth;
+        }
+        revalidateLocated();
+      }
     });
-  }, [revalidateLocated]);
+  }, [currentIndex, revalidateLocated]);
+
+  const handleRetryWeather = useCallback(() => {
+    retryEntries();
+    if (currentIndex === 0) {
+      setLocatedFailureMessage(null);
+      void revalidateLocated();
+    } else {
+      setCityFetchRetryNonce(n => n + 1);
+    }
+  }, [retryEntries, currentIndex, revalidateLocated]);
 
   // 按需获取"已添加城市"的天气：用户滑到该城市页面时才加载/刷新
   // currentIndex: 0 = 定位页, 1+ = savedCities[currentIndex - 1]
-  const inflightCityIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (currentIndex <= 0) return; // 定位页由上面的 effect 处理
     const cityIdx = currentIndex - 1;
@@ -509,7 +519,7 @@ const WeatherContent: React.FC = () => {
     if (!city) return;
 
     const stored = weatherState.bundlesByCityId[city.id];
-    if (stored?.bundle) return; // 不做自动刷新：仅在没有缓存时才请求一次
+    if (isCompleteBundle(stored?.bundle)) return; // 不做自动刷新：仅在没有缓存时才请求一次
     if (inflightCityIdsRef.current.has(city.id)) return;
     inflightCityIdsRef.current.add(city.id);
     markLoading(city.id);
@@ -521,16 +531,18 @@ const WeatherContent: React.FC = () => {
     (async () => {
       try {
         const res = await fetchCityWeather(city.lon, city.lat, city.name, city.id);
-        setWeatherState(prev => setStoredBundle(prev, city.id, { lonLat: res.lonLat, bundle: res.bundle }));
+        if (useWeatherStore.getState().bundlesByCityId[city.id] === stored) {
+          useWeatherStore.setState(prev => setStoredBundle(prev, city.id, { lonLat: res.lonLat, bundle: res.bundle }), true);
+        }
       } catch (error) {
         console.error(`Failed to fetch weather for ${city.name}`, error);
-        // 失败时不显式标记 failure；clearLoading 把 spinner 收掉，render 派生回到空态卡片
+        // 失败时不显式标记 failure；clearLoading 把 spinner 收掉，render 派生回到重试态
       } finally {
         inflightCityIdsRef.current.delete(city.id);
         clearLoading(city.id);
       }
     })();
-  }, [currentIndex, fetchCityWeather, savedCities, weatherState.bundlesByCityId, markLoading, clearLoading]);
+  }, [currentIndex, fetchCityWeather, savedCities, weatherState.bundlesByCityId, markLoading, clearLoading, cityFetchRetryNonce]);
 
   // 监听水平滚动容器
   const handleHorizontalScroll = useCallback(() => {
@@ -555,12 +567,11 @@ const WeatherContent: React.FC = () => {
       !(isSwiping.current && swipeDirection.current === 'horizontal');
 
     if (canCommitIndex) {
-      setCurrentIndex(nearestIndex);
       const selectedId =
         nearestIndex === 0
           ? 'located'
           : savedCities[nearestIndex - 1]?.id ?? 'located';
-      setWeatherState((prev) => setSelectedCityId(prev, selectedId));
+      useWeatherStore.setState(prev => setSelectedCityId(prev, selectedId), true);
     }
 
     // 计算滚动进度（用于温度淡出）
@@ -569,20 +580,26 @@ const WeatherContent: React.FC = () => {
     setScrollProgress(progress);
   }, [currentIndex, savedCities, totalPages]);
 
-  // 处理触摸开始 - 用于可滑动区域触发水平滚动
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
-    touchStartY.current = e.touches[0].clientY;
+  // 处理按下 - 用于可滑动区域触发水平滚动（PointerEvent 同时覆盖触摸和鼠标执行器）
+  const handlePointerDown = useCallback((e: React.PointerEvent) => {
+    if (!e.isPrimary) return;
+    if ((e.target as Element | null)?.closest?.('[data-nested-horizontal-scroll="true"]')) {
+      isSwiping.current = false;
+      swipeDirection.current = null;
+      return;
+    }
+    touchStartX.current = e.clientX;
+    touchStartY.current = e.clientY;
     touchStartScrollLeft.current = horizontalScrollRef.current?.scrollLeft ?? 0;
     isSwiping.current = true;
     swipeDirection.current = null;
   }, []);
 
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (!isSwiping.current || !horizontalScrollRef.current) return;
+  const handlePointerMove = useCallback((e: React.PointerEvent) => {
+    if (!e.isPrimary || !isSwiping.current || !horizontalScrollRef.current) return;
 
-    const deltaX = e.touches[0].clientX - touchStartX.current;
-    const deltaY = e.touches[0].clientY - touchStartY.current;
+    const deltaX = e.clientX - touchStartX.current;
+    const deltaY = e.clientY - touchStartY.current;
 
     // 判断滑动方向（只在第一次移动时判断）
     if (swipeDirection.current === null) {
@@ -623,15 +640,18 @@ const WeatherContent: React.FC = () => {
     }
   }, [totalPages]);
 
-  const handleTouchEnd = useCallback(() => {
+  const handlePointerEnd = useCallback(() => {
+    if (!isSwiping.current) return;
     const wasHorizontal = swipeDirection.current === 'horizontal';
     isSwiping.current = false;
     swipeDirection.current = null;
 
     if (wasHorizontal) {
       snapToNearestPage();
+      // CSS snap may already have landed during the drag, without another scroll event.
+      handleHorizontalScroll();
     }
-  }, [snapToNearestPage]);
+  }, [snapToNearestPage, handleHorizontalScroll]);
 
   // 垂直滚动处理 - CollapsingToolbar 效果
   const handleVerticalScroll = useCallback(() => {
@@ -740,10 +760,10 @@ const WeatherContent: React.FC = () => {
         ref={mainContainerRef}
         className="w-full h-full overflow-y-auto relative z-10 no-scrollbar"
         onScroll={handleVerticalScroll}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
       >
         {/* ===== 主标题栏（对齐真机 main_title_bar_layout / bg_blur）===== */}
         <div
@@ -800,7 +820,7 @@ const WeatherContent: React.FC = () => {
             id="activity_main_add_city"
             className="absolute flex items-center justify-center text-white cursor-pointer"
             style={{ width: 39, height: 39, right: 63, top: 8 }}
-            {...bindTap<HTMLDivElement>('cities.open')}
+            {...bindNav(routes.cities)}
             aria-label={s.aria_city_manager}
           >
             <IcAdd size={24} strokeWidth={1.5} />
@@ -809,7 +829,7 @@ const WeatherContent: React.FC = () => {
             id="activity_main_more"
             className="absolute flex items-center justify-center text-white cursor-pointer"
             style={{ width: 40, height: 40, right: 16, top: 8 }}
-            {...bindTap<HTMLDivElement>('menu.open')}
+            {...bindNav(routes.home, { search: { menu: 'more' } })}
             aria-label={s.aria_more_settings}
           >
             <IcMoreVert size={24} strokeWidth={1.5} />
@@ -902,9 +922,7 @@ const WeatherContent: React.FC = () => {
                     id="tv_aqi_desc2"
                     className="flex items-center h-[30px] backdrop-blur-md rounded-full px-[8px] text-[16px] font-medium opacity-90 cursor-pointer"
                     style={{ backgroundColor: colors.pill_bg_main }}
-                    {...bindTap<HTMLDivElement>('airquality.open', {
-                      params: { cityId: currentCityId },
-                    })}
+                    {...bindNav(routes.airquality, { search: { cityId: currentCityId } })}
                   >
                     <IcLeaf size={14} className="mr-[4px] opacity-80" />
                     <span>{s.air_quality_prefix} {getAqiLevelLabel(normalizeAqiLevel(currentData.airQuality.category, currentData.airQuality.level), s)} {currentData.airQuality.aqi}</span>
@@ -931,6 +949,7 @@ const WeatherContent: React.FC = () => {
         {/* ===== 水平滚动容器：卡片区域（覆盖在 Hero 之上）===== */}
         <div
           ref={horizontalScrollRef}
+          data-scroll-restoration="manual"
           className="relative z-20 flex overflow-x-auto snap-x snap-mandatory no-scrollbar"
           onScroll={handleHorizontalScroll}
         >
@@ -938,10 +957,9 @@ const WeatherContent: React.FC = () => {
             <CityCards
               key={idx}
               data={pageData}
-              forecastButtonProps={bindTap<HTMLButtonElement>('forecast.daily.open', {
-                params: { cityId: idx === 0 ? 'located' : savedCities[idx - 1]?.id ?? 'located' },
-              })}
+              forecastButtonProps={bindNav(routes.forecastDaily, { search: { cityId: idx === 0 ? 'located' : savedCities[idx - 1]?.id ?? 'located' } })}
               warningRef={idx === currentIndex ? activeWarningRef : undefined}
+              onRetry={handleRetryWeather}
             />
           ))}
         </div>
@@ -970,7 +988,7 @@ const WeatherContent: React.FC = () => {
           <button
             type="button"
             className="w-full px-5 py-3.5 text-left text-[16px] text-gray-800 active:bg-gray-100 border-0 bg-transparent cursor-pointer"
-            {...bindTap<HTMLButtonElement>('settings.open')}
+            {...bindNav(routes.settings, { replace: true })}
           >
             {s.menu_settings}
           </button>
@@ -1001,7 +1019,8 @@ const WeatherApp: React.FC = () => {
     <div className="h-full w-full" style={cssVars as React.CSSProperties}>
     <MemoryRouter>
       <WeatherNavigationHandler />
-      <Routes>
+      {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+      <ActivityRouteHost>
         <Route path="/" element={<WeatherContent />} />
         <Route path="/settings" element={<WeatherSettingsPage />} />
         <Route path="/settings/privacy" element={<WeatherPrivacySettingsPage />} />
@@ -1011,7 +1030,7 @@ const WeatherApp: React.FC = () => {
         <Route path="/cities/preview" element={<WeatherCityPreviewPage />} />
         <Route path="/forecast/daily" element={<WeatherDailyForecastPage />} />
         <Route path="/airquality" element={<WeatherAirQualityPage />} />
-      </Routes>
+      </ActivityRouteHost>
     </MemoryRouter>
     </div>
   );

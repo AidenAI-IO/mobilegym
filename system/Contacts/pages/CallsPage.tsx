@@ -12,6 +12,7 @@ import type { CallLogEntry, SimProfile, SimSlot } from '../phoneTypes';
 import { IcNavForward, IcSymbolClose2, IcSymbolExpandMore, IcSymbolPhone, IcSymbolSearch, IcSymbolSettings } from '../res/icons';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
+import { routes } from '../routes';
 
 const DialpadFab: React.FC<{
   label: string;
@@ -82,13 +83,14 @@ const CallLogItem: React.FC<{
 
 const DialpadOverlay: React.FC<{
   sims: SimProfile[];
-  onClose: () => void;
-}> = ({ sims, onClose }) => {
+  close: React.HTMLAttributes<HTMLDivElement>;
+  initialDigits: string;
+}> = ({ sims, close, initialDigits }) => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
   const { themeService, version } = useTheme();
   const s = useAppStrings(strings, stringsEn);
-  const [digits, setDigits] = useState('');
+  const [digits, setDigits] = useState(initialDigits);
 
   const buttons = [
     { key: '1', sub: '' },
@@ -122,10 +124,10 @@ const DialpadOverlay: React.FC<{
   };
 
   return (
-    <div className="absolute inset-0 z-30">
-      <div className="absolute inset-0 bg-black/0" onClick={onClose} />
+    <div className="absolute inset-x-0 top-0 bottom-[86px] z-30 flex flex-col">
+      <div className="flex-1 bg-black/0" {...close} />
 
-      <div className="absolute left-0 right-0 bottom-[86px] bg-app-surface rounded-t-[24px] shadow-[0_-12px_28px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div className="shrink-0 bg-app-surface rounded-t-[24px] shadow-[0_-12px_28px_rgba(0,0,0,0.10)] overflow-hidden">
         <div className="px-6 pt-5 pb-2">
           <div className="relative flex items-center justify-center min-h-[44px]">
             <div className="text-center text-[28px] font-semibold tracking-wider text-app-text min-h-[36px] px-10">
@@ -258,9 +260,10 @@ const DialpadOverlay: React.FC<{
 export const CallsPage: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
-  const { bindTap, back } = useContactsGestures();
+  const { bindNav, bindBack } = useContactsGestures();
   const [searchParams] = useSearchParams();
   const dialpadOpen = searchParams.get('dialpad') === 'true';
+  const requestedNumber = searchParams.get('number') ?? '';
   const list = useMemo(() => CONTACTS_CONFIG.callLogs, []);
   const s = useAppStrings(strings, stringsEn);
   const sims = useSimProfiles();
@@ -299,7 +302,7 @@ export const CallsPage: React.FC = () => {
           <button
             type="button"
             aria-label={isEnglish ? 'Settings' : '设置'}
-            {...bindTap('settings.open.calls')}
+            {...bindNav(routes.settingsCalls)}
             className="absolute right-5 top-2 w-10 h-10 rounded-full flex items-center justify-center active:bg-black/5"
           >
             <SymbolIcon name={IcSymbolSettings} size={24} className="text-gray-700" />
@@ -309,7 +312,7 @@ export const CallsPage: React.FC = () => {
         <div className="px-6 pb-2">
           <button
             type="button"
-            {...bindTap('search.open')}
+            {...bindNav(routes.search)}
             className="w-full h-11 rounded-full bg-black/5 flex items-center px-4 text-[16px] text-gray-400 active:bg-black/10 text-left"
           >
             <SymbolIcon name={IcSymbolSearch} size={18} className="text-gray-400 mr-2" />
@@ -331,19 +334,19 @@ export const CallsPage: React.FC = () => {
             key={entry.id}
             entry={entry}
             showDivider={index < list.length - 1}
-            tapProps={bindTap('call.open', { params: { callLogId: entry.id } })}
+            tapProps={bindNav(routes.call, { params: { callLogId: entry.id } })}
           />
         ))}
       </div>
 
-      {!dialpadOpen ? <DialpadFab label={isEnglish ? 'Open dial pad' : '打开拨号盘'} tapProps={bindTap('dialpad.open')} /> : null}
+      {!dialpadOpen ? <DialpadFab label={isEnglish ? 'Open dial pad' : '打开拨号盘'} tapProps={bindNav(routes.home, { search: { dialpad: 'true' } })} /> : null}
 
       {dialpadOpen ? (
         <DialpadOverlay
+          key={requestedNumber}
           sims={sims}
-          onClose={() => {
-            back(1);
-          }}
+          close={bindBack()}
+          initialDigits={/^\+?[0-9*#]{1,40}$/.test(requestedNumber) ? requestedNumber : ''}
         />
       ) : null}
     </div>

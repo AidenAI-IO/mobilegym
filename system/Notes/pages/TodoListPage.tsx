@@ -13,6 +13,7 @@ import { stringsEn } from '../res/strings.en';
 import { useAppStrings } from '../../../os/useAppStrings';
 import { useNotesGestures } from '../hooks/useNotesGestures';
 import { normalizeTodoText, partitionVisibleTodos } from './todoListModel';
+import { routes } from '../routes';
 
 const ACTION_WIDTH = 88;
 
@@ -175,7 +176,7 @@ const EditingTodoItem: React.FC<{
 );
 
 export const TodoListPage: React.FC = () => {
-  const { go } = useNotesGestures();
+  const { bindNav } = useNotesGestures();
   const { todos, addTodo, toggleTodo, deleteTodo, updateTodoText } = useNotesStore(
     useShallow(s => ({
       todos: s.todos,
@@ -200,7 +201,7 @@ export const TodoListPage: React.FC = () => {
 
   useEffect(() => {
     if (!isAdding) return;
-    requestAnimationFrame(() => inputRef.current?.focus());
+    inputRef.current?.focus();
   }, [isAdding, editingId]);
 
   const { incomplete, completed } = useMemo(() => {
@@ -254,9 +255,7 @@ export const TodoListPage: React.FC = () => {
           <div className="flex justify-end items-center gap-3">
             <button
               className="w-10 h-10 flex items-center justify-center active:opacity-70"
-              onClick={() => {
-                go('settings.open');
-              }}
+              {...bindNav(routes.settings)}
               aria-label={s.settings}
             >
               <IcSettings size={22} className="text-black" />

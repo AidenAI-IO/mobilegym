@@ -2,16 +2,18 @@
  * 列车查询服务。
  *
  * 数据来源优先级：
- *   1. 离线 catalog（catalogService）—— 覆盖 22 个城市、100+ 车站的真实 12306 快照
+ *   1. 离线 catalog（catalogService，在 device server 上执行）—— 覆盖 22 个城市、100+ 车站的真实 12306 快照
  *   2. 真实 12306 API（railwayApi）—— catalog 未覆盖时联网
  *
  * catalog 已是主力数据源，bench 任务的 OD 都落在覆盖范围内；
  * 两条路径都失败时直接返回空列表，由上层 UI 呈现"无车次"。
  */
 
-import { initSession, queryTickets, queryTransfer, isSessionValid, type TicketQueryResult, type TransferQueryResult } from './railwayApi';
+import { initSession, queryTickets, queryTransfer, queryTrainStops, isSessionValid, type StopInfo, type TicketQueryResult, type TransferQueryResult } from './railwayApi';
 import { getStationCode, getStationName } from './stationService';
-import { loadCatalog, queryDirectFromCatalog, queryTransferFromCatalog, normalizeTrainType } from './catalogService';
+import { normalizeTrainType, type CatalogClock } from './catalogService';
+import { runDeviceQuery } from '../../../os/device/deviceStore';
+import { getISOString } from '../../../os/TimeService';
 import type { TrainInfo, SeatInfo, TransferPlan, BerthPrice } from '../types';
 import { getAllStations } from '../data/stations';
 import type { Station } from '../data/stations';
@@ -77,6 +79,66 @@ function isTimeInRange(time: string, rangeIdx: number): boolean {
 
 // ─── 直达车次查询（支持真实 API） ──────────────────────────────────
 
+// ─── 离线 catalog（device server）────────────────────────────────
+
+/** 本页的模拟时钟：catalog 据此过滤今天已发车的车次、判断预售期 */
+export function catalogClock(): CatalogClock {
+  const localTime = getISOString();
+  return { today: localTime.slice(0, 10), nowHHmm: localTime.slice(11, 16) };
+}
+
+/** JSON 把余票充足的 `count: Infinity` 变成 null，这里还原 */
+function restoreSeatCounts(seats: SeatInfo[]): SeatInfo[] {
+  for (const seat of seats) {
+    if (seat.count === null) seat.count = Infinity;
+  }
+  return seats;
+}
+
+/** null = catalog 未覆盖该 OD */
+/** Catalog query on the device server; syncs first, retries on 409 / transient errors, and records failures. */
+async function catalogQuery<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  return runDeviceQuery<T>('railway12306', name, args);
+}
+
+async function queryDirectFromCatalog(fromName: string, toName: string, date: string): Promise<TrainInfo[] | null> {
+  const trains = await catalogQuery<TrainInfo[] | null>('directTrains', {
+    from: fromName, to: toName, date, ...catalogClock(),
+  });
+  trains?.forEach(t => restoreSeatCounts(t.seats));
+  return trains;
+}
+
+/** null = catalog 未覆盖该 OD */
+async function queryTransferFromCatalog(fromName: string, toName: string, date: string): Promise<TransferPlan[] | null> {
+  const plans = await catalogQuery<TransferPlan[] | null>('transferPlans', {
+    from: fromName, to: toName, date, ...catalogClock(),
+  });
+  plans?.forEach(p => {
+    restoreSeatCounts(p.leg1.seats);
+    restoreSeatCounts(p.leg2.seats);
+  });
+  return plans;
+}
+
+/**
+ * 列车经停站。优先离线 catalog（已覆盖 catalog 里的全部车次）→ 没有这趟车才联网。
+ */
+export async function queryTrainStopsWithCatalog(trainNo: string, date: string): Promise<StopInfo[]> {
+  try {
+    const stops = await catalogQuery<StopInfo[] | null>('trainStops', { trainNo });
+    if (stops) return stops;
+  } catch (e) {
+    console.warn('[trainService] catalog 经停站查询失败，尝试真实 API:', e instanceof Error ? e.message : e);
+  }
+  try {
+    return await queryTrainStops(trainNo, date);
+  } catch (e) {
+    console.warn('[trainService] 经停站 API 查询失败，返回空:', e instanceof Error ? e.message : e);
+    return [];
+  }
+}
+
 export interface QueryDirectResult {
   trains: TrainInfo[];
 }
@@ -91,8 +153,7 @@ export async function queryDirectTrains(
 ): Promise<QueryDirectResult> {
   // 1) 离线 catalog
   try {
-    await loadCatalog();
-    const hit = queryDirectFromCatalog(fromName, toName, date);
+    const hit = await queryDirectFromCatalog(fromName, toName, date);
     if (hit !== null) {
       console.log(`[trainService] 直达查询 ${fromName}→${toName} @${date} 数据源=离线catalog 车次=${hit.length}`);
       return { trains: hit };
@@ -129,8 +190,7 @@ export async function queryTransferPlans(
 ): Promise<TransferPlan[]> {
   // 1) 离线 catalog
   try {
-    await loadCatalog();
-    const hit = queryTransferFromCatalog(fromName, toName, date);
+    const hit = await queryTransferFromCatalog(fromName, toName, date);
     if (hit !== null) {
       console.log(`[trainService] 中转查询 ${fromName}→${toName} @${date} 数据源=离线catalog 方案=${hit.length}`);
       return hit;

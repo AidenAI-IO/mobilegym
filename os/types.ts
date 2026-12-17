@@ -72,6 +72,8 @@ export type PendingIntentToken = string;
 export interface OSNotification {
   id: string;
   appId?: AppId;              // optional: system notifications may omit appId
+  /** Owner-supplied small icon for the status bar. */
+  smallIcon?: string;
   title: string;
   body?: string;
   timestamp: number;          // ms since epoch
@@ -86,6 +88,8 @@ export interface OSNotification {
 export interface OSNotificationSnapshot {
   items: OSNotification[];
   unreadCount: number;
+  /** An overflow indicator whose hidden notification contents are unavailable. */
+  statusBarOverflow?: boolean;
 }
 
 export interface QuickSettingsState {
@@ -130,8 +134,9 @@ export interface FSNode {
   createdAt: number;            // Timestamp
   modifiedAt: number;           // Timestamp
 
-  // Storage location marker
-  storage: 'preset' | 'indexeddb' | 'memory';
+  // Storage location marker. Files live in the device server session ('device');
+  // 'preset' / 'indexeddb' are left from earlier page-local storage.
+  storage: 'preset' | 'indexeddb' | 'memory' | 'device';
 
   // Media-specific properties
   thumbnailUri?: string;        // Thumbnail for images/videos

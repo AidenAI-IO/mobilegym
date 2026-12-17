@@ -5,6 +5,7 @@ import { useRailwayGestures } from '../hooks/useRailwayGestures';
 import { useRailwayStore } from '../state';
 import { SmsGateway } from '../../../os/SmsGateway';
 import { useLocale } from '../../../os/locale';
+import { digits, nextStream } from '../../../os/RandomService';
 
 export const ChangePasswordPage: React.FC = () => {
   const { bindBack, back } = useRailwayGestures();
@@ -41,8 +42,7 @@ export const ChangePasswordPage: React.FC = () => {
 
   const sendSmsCode = () => {
     if (cooldownSec > 0) return;
-    const digits = '0123456789';
-    const code = Array.from({ length: 6 }).map(() => digits[Math.floor(Math.random() * 10)]).join('');
+    const code = digits(nextStream('railway12306.changePasswordCode'), 6);
     generatedCode.current = code;
     setSmsSent(true);
     SmsGateway.receiveMessage({
@@ -54,7 +54,7 @@ export const ChangePasswordPage: React.FC = () => {
     setCooldownSec(60);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     setError('');
     if (!oldPwd || !newPwd || !confirmPwd) {
       setError(isEnglish ? 'Please fill in all fields.' : '请填写所有字段');
@@ -80,7 +80,7 @@ export const ChangePasswordPage: React.FC = () => {
       openDialog('wrong_code');
       return;
     }
-    const result = changePassword(oldPwd, newPwd);
+    const result = await changePassword(oldPwd, newPwd);
     if (!result.ok) {
       setError(result.reason === 'wrong_password'
         ? (isEnglish ? 'The current password is incorrect.' : '原密码错误')

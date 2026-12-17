@@ -6,9 +6,11 @@ import {
 import { useParams } from 'react-router-dom';
 import { useBilibiliStore } from '../state';
 import { useBilibiliGestures } from '../hooks/useBilibiliGestures';
-import { useVideos } from '../hooks/useData';
+import { useVideosByIds } from '../hooks/useData';
+import { LoadErrorView } from '../components/LoadErrorView';
 import { BilibiliDanmakuIcon } from '../res/icons';
 import type { BilibiliVideo } from '../types';
+import { routes } from '../routes';
 
 const formatStat = (num: number | string | undefined) => {
     if (num === undefined || num === null) return '0';
@@ -66,15 +68,12 @@ const VideoItem: React.FC<{ video: BilibiliVideo; onTap: any }> = ({ video, onTa
 );
 
 export const FavFolderDetailPage: React.FC = () => {
-    const { bindBack, bindTap } = useBilibiliGestures();
+    const { bindBack, bindNav } = useBilibiliGestures();
     const { folderId } = useParams();
     const user = useBilibiliStore(s => s.user);
-    const VIDEO_DATA = useVideos();
 
     const folder = user.favoritesFolders?.find(f => f.id === folderId) || user.favoritesFolders?.[0];
-    const videos = folder?.videoIds
-        ? VIDEO_DATA.filter(v => folder.videoIds!.includes(v.id))
-        : [];
+    const { videos, error, retry } = useVideosByIds(folder?.videoIds ?? [], 'catalog');
 
     return (
         <div className="flex flex-col h-full bg-app-surface font-sans">
@@ -124,10 +123,12 @@ export const FavFolderDetailPage: React.FC = () => {
                     <VideoItem
                         key={video.id}
                         video={video}
-                        onTap={bindTap('video.open', { params: { bvid: video.id } })}
+                        onTap={bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
                     />
                 ))}
-                {videos.length === 0 && (
+                {error && videos.length === 0 ? (
+                    <LoadErrorView onRetry={retry} />
+                ) : videos.length === 0 && (
                     <div className="flex flex-col items-center justify-center pt-32 text-app-text-muted">
                         <IcStar size={48} className="mb-4 text-gray-200" />
                         <p className="text-[14px]">收藏夹为空</p>

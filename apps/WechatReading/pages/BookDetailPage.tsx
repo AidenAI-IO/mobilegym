@@ -12,14 +12,15 @@ import { WECHAT_READING_CONFIG } from '../data';
 import { useWechatReadingStore } from '../state';
 import { useWechatReadingGestures } from '../hooks/useWechatReadingGestures';
 import { WechatReadingDownloadIcon, WechatReadingFolderIcon, WechatReadingBookshelfIcon } from '../res/icons';
-import { AppNavigatorRegistry } from '../../../os/AppNavigatorRegistry';
 import { useLocale } from '../../../os/locale';
+import { cdn } from '../../../os/utils/cdn';
 import { useWechatReadingStrings } from '../hooks/useWechatReadingStrings';
 import {
     formatWechatReadingCount,
     formatWechatReadingWords,
     quoteWechatReadingTitle,
 } from '../utils/localization';
+import { routes } from '../routes';
 
 export const BookDetailPage: React.FC = () => {
     const { bookId } = useParams();
@@ -28,7 +29,7 @@ export const BookDetailPage: React.FC = () => {
     const removeFromShelf = useWechatReadingStore(s => s.removeFromShelf);
     const shelf = useWechatReadingStore(s => s.shelf);
     const [book, setBook] = useState<any>(null);
-    const { bindBack, bindTap, back } = useWechatReadingGestures();
+    const { bindBack, bindTap, back, bindNav } = useWechatReadingGestures();
     const locale = useLocale();
     const s = useWechatReadingStrings();
 
@@ -53,23 +54,6 @@ export const BookDetailPage: React.FC = () => {
             });
         }
     }, [bookId]);
-
-    useEffect(() => {
-        const handleBack = () => {
-            const isModalOpen = new URLSearchParams(location.search).get('modal') === 'shelf';
-            if (isModalOpen) {
-                back();
-                return true;
-            }
-            back();
-            return true;
-        };
-
-        AppNavigatorRegistry.setBackOverride('wechat_reading', handleBack);
-        return () => {
-            AppNavigatorRegistry.setBackOverride('wechat_reading');
-        };
-    }, [back, location.search]);
 
     const isInShelf = shelf.some(item => item.bookId === bookId);
 
@@ -209,7 +193,7 @@ export const BookDetailPage: React.FC = () => {
                     <div className="bg-app-surface rounded-xl p-5 shadow-sm">
                         <div className="flex items-center gap-2 mb-3">
                             <div className="w-6 h-6 rounded-full bg-blue-100 overflow-hidden">
-                                <img src={`https://api.dicebear.com/7.x/avataaars/svg?seed=smile`} alt="avatar" className="w-full h-full" />
+                                <img src={cdn('wechat_reading/avatars/avatar-smile.svg')} alt="avatar" className="w-full h-full" />
                             </div>
                             <span className="text-xs font-bold text-(--app-c-tw-text-gray-700)">smile</span>
                             <span className="text-(--app-tab-bar-label-size) text-(--app-c-tw-text-gray-400) border border-app-border rounded px-1">☺ {s.book_detail_recommend}</span>
@@ -227,7 +211,7 @@ export const BookDetailPage: React.FC = () => {
                 </button>
                 {(() => {
                     const shelfButtonProps = isInShelf
-                        ? bindTap<HTMLButtonElement>('book.modal.shelf.open', { params: { bookId: bookId! } })
+                        ? bindNav(routes.book, { params: { bookId: bookId! }, search: { modal: 'shelf' } })
                         : bindTap<HTMLButtonElement>(
                             { kind: 'action', id: 'bookDetail.item.shelf.add.submit' },
                             { params: { bookId: bookId! }, onTrigger: () => addToBookshelf(bookId!) },
@@ -247,7 +231,7 @@ export const BookDetailPage: React.FC = () => {
                 })()}
                 <button
                     className="flex-1 h-10 bg-app-primary rounded-lg text-white font-bold text-sm active:bg-blue-600" style={{ transition: 'color var(--app-duration-short) var(--app-easing-standard), background-color var(--app-duration-short) var(--app-easing-standard), border-color var(--app-duration-short) var(--app-easing-standard)' }}
-                    {...bindTap<HTMLButtonElement>('reader.open', { params: { bookId: bookId! } })}
+                    {...bindNav(routes.read, { params: { bookId: bookId! } })}
                 >
                     {s.book_detail_read_button}
                 </button>

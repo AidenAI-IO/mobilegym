@@ -11,6 +11,7 @@ import * as FileSystem from '../../../../os/FileSystemService';
 import * as TimeService from '../../../../os/TimeService';
 import type { MediaItem, FSNode } from '../../../../os/types';
 import type { Message, ChatSession } from '../../types';
+import { routes } from '../../routes';
 
 const MAX_SELECT = 9;
 const FILE_BROWSER_ROOT = '/sdcard';
@@ -75,7 +76,7 @@ export const SelectFilePage: React.FC = () => {
   const t = useWechatStrings();
   const location = useLocation();
   const { id: targetWxid } = useParams<{ id: string }>();
-  const { go, back, bindBack, bindTap } = useWechatGestures();
+  const { nav, back, bindBack, bindTap, bindNav } = useWechatGestures();
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const tab = (searchParams.get('tab') || 'chat') as Tab;
@@ -185,7 +186,7 @@ export const SelectFilePage: React.FC = () => {
           label={t.selectFile_tab_chat}
           tapProps={
             tab !== 'chat' && targetWxid
-              ? bindTap<HTMLButtonElement>('chat.selectFile.tab.chat.switch', { params: { id: targetWxid } })
+              ? bindNav(routes.chatSelectFile, { params: { id: targetWxid }, replace: true })
               : {}
           }
         />
@@ -194,7 +195,7 @@ export const SelectFilePage: React.FC = () => {
           label={t.selectFile_tab_favorites}
           tapProps={
             tab !== 'favorites' && targetWxid
-              ? bindTap<HTMLButtonElement>('chat.selectFile.tab.favorites.switch', { params: { id: targetWxid } })
+              ? bindNav(routes.chatSelectFile, { params: { id: targetWxid }, search: { tab: 'favorites' }, replace: true })
               : {}
           }
         />
@@ -203,7 +204,7 @@ export const SelectFilePage: React.FC = () => {
           label={t.selectFile_tab_album}
           tapProps={
             tab !== 'album' && targetWxid
-              ? bindTap<HTMLButtonElement>('chat.selectFile.tab.album.switch', { params: { id: targetWxid } })
+              ? bindNav(routes.chatSelectFile, { params: { id: targetWxid }, search: { tab: 'album' }, replace: true })
               : {}
           }
         />
@@ -212,7 +213,7 @@ export const SelectFilePage: React.FC = () => {
           label={t.selectFile_tab_file}
           tapProps={
             tab !== 'file' && targetWxid
-              ? bindTap<HTMLButtonElement>('chat.selectFile.tab.file.switch', { params: { id: targetWxid } })
+              ? bindNav(routes.chatSelectFile, { params: { id: targetWxid }, search: { tab: 'file' }, replace: true })
               : {}
           }
         />
@@ -236,7 +237,7 @@ export const SelectFilePage: React.FC = () => {
                     {
                       params: { id: targetWxid },
                       onTrigger: () =>
-                        go('chat.selectFile.file.browser.open', { id: targetWxid }),
+                        nav.push(routes.chatSelectFile, { id: targetWxid }, { search: { tab: 'file', view: 'browser' } }),
                     },
                   )
                 : {}
@@ -252,7 +253,7 @@ export const SelectFilePage: React.FC = () => {
           count={selectedList.length}
           toggleProps={
             selectedList.length > 0 && targetWxid
-              ? bindTap<HTMLButtonElement>('chat.selectFile.selected.expand', { params: { id: targetWxid } })
+              ? bindNav(routes.chatSelectFile, { params: { id: targetWxid }, search: { selected: 'expanded' } })
               : {}
           }
           sendProps={
@@ -437,6 +438,7 @@ const ChatTabContent: React.FC<{
   onToggle: (choice: FileChoice) => void;
 }> = ({ chats, isSelectedPath, onToggle }) => {
   const t = useWechatStrings();
+  const { bindTap } = useWechatGestures();
 
   const fileMessages = useMemo(() => {
     type Entry = { msg: Message; chatName: string };
@@ -490,7 +492,7 @@ const ChatTabContent: React.FC<{
               <button
                 key={msg.id}
                 type="button"
-                onClick={() => onToggle(choice)}
+                {...bindTap<HTMLButtonElement>({ kind: 'action', id: 'chat.selectFile.item.toggle' }, { params: { path: choice.path }, onTrigger: () => onToggle(choice) })}
                 className="w-full flex items-center gap-3 py-3 active:opacity-70"
               >
                 <div className="w-6 h-6 flex items-center justify-center shrink-0">
@@ -536,6 +538,7 @@ const AlbumTabContent: React.FC<{
   onToggle: (choice: FileChoice) => void;
 }> = ({ isSelectedPath, onToggle }) => {
   const t = useWechatStrings();
+  const { bindTap } = useWechatGestures();
   const items = useMemo(() => {
     const list = MediaService.getMediaItems({ albumId: 'all', type: 'image' });
     list.sort((a, b) => b.createdAt - a.createdAt);
@@ -580,7 +583,7 @@ const AlbumTabContent: React.FC<{
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onToggle(choice)}
+                  {...bindTap<HTMLButtonElement>({ kind: 'action', id: 'chat.selectFile.item.toggle' }, { params: { path: choice.path }, onTrigger: () => onToggle(choice) })}
                   className="relative aspect-square overflow-hidden rounded bg-(--app-c-search-result-divider) active:opacity-90"
                 >
                   <WechatSmartImage src={item.path} className="w-full h-full object-cover" />
@@ -648,7 +651,7 @@ const FileBrowserView: React.FC<{
   onPickFile: (node: FSNode) => void;
 }> = ({ dir, onPickFile }) => {
   const t = useWechatStrings();
-  const { go, bindBack } = useWechatGestures();
+  const { nav, bindBack, bindNav } = useWechatGestures();
   const { id: targetWxid } = useParams<{ id: string }>();
 
   const nodes = useMemo(() => FileSystem.listDirectory(dir), [dir]);
@@ -690,7 +693,7 @@ const FileBrowserView: React.FC<{
         {parent != null && (
           <button
             type="button"
-            onClick={() => go('chat.selectFile.file.browser.navigate', { id: targetWxid!, tab: 'file', dir: parent })}
+            {...bindNav(routes.chatSelectFile, { params: { id: targetWxid! }, search: { tab: 'file', view: 'browser', dir: parent }, replace: true })}
             className="w-full flex items-center gap-3 px-4 py-3 active:opacity-70 border-b border-app-border"
           >
             <IcFolder size={26} className="text-(--app-c-tw-text-gray-400)" />
@@ -701,13 +704,9 @@ const FileBrowserView: React.FC<{
           <button
             key={node.id}
             type="button"
-            onClick={() => {
-              if (node.type === 'directory') {
-                go('chat.selectFile.file.browser.navigate', { id: targetWxid!, tab: 'file', dir: node.path });
-              } else {
-                onPickFile(node);
-              }
-            }}
+            {...(node.type === 'directory'
+              ? bindNav(routes.chatSelectFile, { params: { id: targetWxid! }, search: { tab: 'file', view: 'browser', dir: node.path }, replace: true })
+              : { onClick: () => onPickFile(node) })}
             className="w-full flex items-center gap-3 px-4 py-3 active:opacity-70 border-b border-app-border"
           >
             {node.type === 'directory' ? (

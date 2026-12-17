@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { MemoryRouter, Navigate, Route, Routes, UNSAFE_NavigationContext, useLocation } from 'react-router-dom';
+import { MemoryRouter, Navigate, Route, UNSAFE_NavigationContext, useLocation } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { applySkinToThemeColors } from '../../os/SkinService';
 import { getDate, now as timeNow } from '../../os/TimeService';
 import { useAppNavigationHandler } from '../../os/hooks/useAppNavigationHandler';
@@ -21,16 +22,20 @@ import { TabBar, type TabKey } from './components/TabBar';
 import { AlarmEditModal } from './pages/AlarmEditModal';
 import { AlarmEditorSheet } from './pages/AlarmEditorSheet';
 import { AlarmPage } from './pages/AlarmPage';
+import { CustomRepeatSheet, ShiftDayDialog, ShiftRepeatSheet } from './pages/AlarmScheduleSheet';
 import { CitySelectorPage } from './pages/CitySelectorPage';
 import { RepeatSelectorSheet } from './pages/RepeatSelectorSheet';
 import { StopwatchPage } from './pages/StopwatchPage';
 import { TimerPage } from './pages/TimerPage';
 import { WorldClockPage } from './pages/WorldClockPage';
 import { CLOCK_CONFIG } from './data';
+import { base36, nextStream } from '../../os/RandomService';
+import { routes } from './routes';
+import { getAlarmTime, getNextTrigger } from './utils';
 
 const ClockShell: React.FC = () => {
   const s = useAppStrings(strings, stringsEn);
-  const { go, back } = useClockGestures();
+  const { nav, back, bindNav, bindBack, bindTap } = useClockGestures();
   const location = useLocation();
   const { navigator } = React.useContext(UNSAFE_NavigationContext);
 
@@ -43,18 +48,23 @@ const ClockShell: React.FC = () => {
   const addCity = useClockStore(st => st.addCity);
   const removeCities = useClockStore(st => st.removeCities);
 
-  const [showAlarmEditor, setShowAlarmEditor] = useState(false);
+  // Sheets live in the URL so system Back can close each level of alarm settings.
+  const sheetParams = new URLSearchParams(location.search);
+  const sheet = sheetParams.get('sheet');
+  // The quick editor names its alarm in the URL (?sheet=edit&alarmId=), so it opens on the right one however reached.
+  const quickEditAlarm = sheet === 'edit' ? alarms.find(a => a.id === sheetParams.get('alarmId')) : undefined;
+  const showAlarmEditor = sheet === 'editor' || sheet === 'repeat' || sheet === 'custom' || sheet === 'shift';
+  const showRepeat = sheet === 'repeat';
+  const showCitySelector = sheet === 'city';
+  // Select mode lives in the URL too (?mode=select on /alarm or /world): back and the close button leave it.
+  const selectionMode = location.pathname === '/alarm' && sheetParams.get('mode') === 'select';
+  const worldClockSelectionMode = location.pathname === '/world' && sheetParams.get('mode') === 'select';
   const [alarmEditorIsEditMode, setAlarmEditorIsEditMode] = useState(false);
-  const [showAlarmEditModal, setShowAlarmEditModal] = useState(false);
-  const [showRepeat, setShowRepeat] = useState(false);
-  const [showCitySelector, setShowCitySelector] = useState(false);
   const [showCityExistsToast, setShowCityExistsToast] = useState(false);
-  const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [worldClockSelectionMode, setWorldClockSelectionMode] = useState(false);
   const [worldClockSelectedIds, setWorldClockSelectedIds] = useState<string[]>([]);
   const [editingAlarm, setEditingAlarm] = useState<Alarm>(() => ({
-    id: `a-${timeNow()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `a-${timeNow()}-${base36(nextStream('clock.alarm'), 4)}`,
     hour: 7,
     minute: 0,
     enabled: true,
@@ -72,47 +82,16 @@ const ClockShell: React.FC = () => {
     return () => clearTimeout(t);
   }, [showCityExistsToast]);
 
+  // Leaving select mode drops the selection.
   useEffect(() => {
-    if (selectionMode && alarms.length === 0) {
-      setSelectionMode(false);
-      setSelectedIds([]);
-    }
-  }, [alarms.length, selectionMode]);
+    if (!selectionMode) setSelectedIds([]);
+  }, [selectionMode]);
 
   useEffect(() => {
-    if (worldClockSelectionMode && selectedCities.length === 0) {
-      setWorldClockSelectionMode(false);
-      setWorldClockSelectedIds([]);
-    }
-  }, [selectedCities.length, worldClockSelectionMode]);
+    if (!worldClockSelectionMode) setWorldClockSelectedIds([]);
+  }, [worldClockSelectionMode]);
 
   const handleBack = useCallback((): boolean => {
-    if (selectionMode) {
-      setSelectionMode(false);
-      setSelectedIds([]);
-      return true;
-    }
-    if (worldClockSelectionMode) {
-      setWorldClockSelectionMode(false);
-      setWorldClockSelectedIds([]);
-      return true;
-    }
-    if (showRepeat) {
-      setShowRepeat(false);
-      return true;
-    }
-    if (showAlarmEditModal) {
-      setShowAlarmEditModal(false);
-      return true;
-    }
-    if (showAlarmEditor) {
-      setShowAlarmEditor(false);
-      return true;
-    }
-    if (showCitySelector) {
-      setShowCitySelector(false);
-      return true;
-    }
     const memoryNavigator = navigator as any;
     const index = typeof memoryNavigator.index === 'number' ? memoryNavigator.index : 0;
     if (index > 0) {
@@ -120,22 +99,13 @@ const ClockShell: React.FC = () => {
       return true;
     }
     return false;
-  }, [
-    back,
-    navigator,
-    selectionMode,
-    showAlarmEditModal,
-    showAlarmEditor,
-    showCitySelector,
-    showRepeat,
-    worldClockSelectionMode,
-  ]);
+  }, [back, navigator]);
 
   useAppNavigationHandler('clock', { onBack: handleBack });
 
-  const handleOpenAddAlarm = () => {
+  const prepareAddAlarm = () => {
     setEditingAlarm({
-      id: `a-${timeNow()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `a-${timeNow()}-${base36(nextStream('clock.alarm'), 4)}`,
       hour: getDate().getHours(),
       minute: getDate().getMinutes(),
       enabled: true,
@@ -144,36 +114,40 @@ const ClockShell: React.FC = () => {
       autoDelete: false,
     });
     setAlarmEditorIsEditMode(false);
-    setShowAlarmEditor(true);
-  };
-
-  const handleOpenEditAlarm = (alarm: Alarm) => {
-    setEditingAlarm(alarm);
-    setShowAlarmEditModal(true);
   };
 
   const handleSaveAlarm = (alarm: Alarm) => {
-    saveAlarm(alarm);
-    setShowAlarmEditor(false);
-    setShowAlarmEditModal(false);
+    const trigger = getNextTrigger(alarm, getDate());
+    if (trigger === null) return;
+    const { daysOfWeek, shift, ...fields } = alarm;
+    saveAlarm({
+      ...fields,
+      ...getAlarmTime(alarm, trigger),
+      ...(alarm.repeat === 'custom' ? { daysOfWeek, autoDelete: false } : {}),
+      ...(alarm.repeat === 'shift' ? { shift, autoDelete: false } : {}),
+    });
+    back();
   };
+
+  const updateAlarmDraft = useCallback((changes: Partial<Alarm>) => {
+    setEditingAlarm(current => ({ ...current, ...changes }));
+  }, []);
+
+  const handleShiftChange = useCallback((shift: NonNullable<Alarm['shift']>) => {
+    setEditingAlarm(current => ({ ...current, repeat: 'shift', shift }));
+  }, []);
 
   const handleToggleAlarm = (id: string) => {
     toggleAlarm(id);
   };
 
   const handleSelectionStart = (id: string) => {
-    setSelectionMode(true);
-    setSelectedIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+    setSelectedIds([id]);
+    nav.push(routes.alarm, {}, { search: { mode: 'select' } });
   };
 
   const handleSelectionToggle = (id: string) => {
     setSelectedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
-  };
-
-  const handleExitSelection = () => {
-    setSelectionMode(false);
-    setSelectedIds([]);
   };
 
   const handleToggleSelectAll = () => {
@@ -187,22 +161,16 @@ const ClockShell: React.FC = () => {
   const handleDeleteSelected = () => {
     if (selectedIds.length === 0) return;
     storeDeleteAlarms(selectedIdSet);
-    setSelectionMode(false);
-    setSelectedIds([]);
+    back();
   };
 
   const handleWorldClockSelectionStart = (id: string) => {
-    setWorldClockSelectionMode(true);
-    setWorldClockSelectedIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+    setWorldClockSelectedIds([id]);
+    nav.push(routes.world, {}, { search: { mode: 'select' } });
   };
 
   const handleWorldClockSelectionToggle = (id: string) => {
     setWorldClockSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
-  };
-
-  const handleWorldClockExitSelection = () => {
-    setWorldClockSelectionMode(false);
-    setWorldClockSelectedIds([]);
   };
 
   const handleWorldClockToggleSelectAll = () => {
@@ -216,61 +184,64 @@ const ClockShell: React.FC = () => {
   const handleWorldClockDeleteSelected = () => {
     if (worldClockSelectedIds.length === 0) return;
     removeCities(worldClockSelectedIdSet);
-    setWorldClockSelectionMode(false);
-    setWorldClockSelectedIds([]);
+    back();
   };
 
   const handleSelectCity = (city: WorldCity) => {
     if (selectedCityIds.includes(city.id)) return;
     addCity(city.id);
-    setShowCitySelector(false);
+    back();
   };
 
   const activeTab = location.pathname.replace('/', '') as TabKey;
 
   return (
     <div className="h-full w-full relative">
-      <Routes>
+      <ActivityRouteHost persistent={['/alarm', '/world', '/stopwatch', '/timer']}>
         <Route path="/" element={<Navigate to="/alarm" replace />} />
-        <Route path="/*" element={null} />
-      </Routes>
-      <div className="absolute inset-0" style={{ display: activeTab === 'alarm' ? undefined : 'none' }}>
-        <AlarmPage
-          alarms={alarms}
-          selectionMode={selectionMode}
-          selectedIds={selectedIdSet}
-          onToggle={handleToggleAlarm}
-          onOpenAdd={handleOpenAddAlarm}
-          onEdit={handleOpenEditAlarm}
-          onSelectToggle={handleSelectionToggle}
-          onSelectionStart={handleSelectionStart}
-          onExitSelection={handleExitSelection}
-          onToggleSelectAll={handleToggleSelectAll}
-          onDeleteSelected={handleDeleteSelected}
+        <Route
+          path="/alarm"
+          element={
+            <AlarmPage
+              alarms={alarms}
+              selectionMode={selectionMode}
+              selectedIds={selectedIdSet}
+              onToggle={handleToggleAlarm}
+              addBind={bindNav(routes.alarm, { search: { sheet: 'editor' }, beforeTrigger: prepareAddAlarm })}
+              editBind={(alarm) => alarm.repeat === 'shift'
+                ? bindNav(routes.alarm, { search: { sheet: 'editor' }, beforeTrigger: () => {
+                  setEditingAlarm(alarm);
+                  setAlarmEditorIsEditMode(true);
+                } })
+                : bindNav(routes.alarm, { search: { sheet: 'edit', alarmId: alarm.id } })}
+              onSelectToggle={handleSelectionToggle}
+              onSelectionStart={handleSelectionStart}
+              onToggleSelectAll={handleToggleSelectAll}
+            />
+          }
         />
-      </div>
-      <div className="absolute inset-0" style={{ display: activeTab === 'world' ? undefined : 'none' }}>
-        <WorldClockPage
-          selectedCities={selectedCities}
-          onOpenAdd={() => setShowCitySelector(true)}
-          selectionMode={worldClockSelectionMode}
-          selectedIds={worldClockSelectedIdSet}
-          onSelectToggle={handleWorldClockSelectionToggle}
-          onSelectionStart={handleWorldClockSelectionStart}
-          onExitSelection={handleWorldClockExitSelection}
-          onToggleSelectAll={handleWorldClockToggleSelectAll}
+        <Route
+          path="/world"
+          element={
+            <WorldClockPage
+              selectedCities={selectedCities}
+              addBind={bindNav(routes.world, { search: { sheet: 'city' } })}
+              selectionMode={worldClockSelectionMode}
+              selectedIds={worldClockSelectedIdSet}
+              onSelectToggle={handleWorldClockSelectionToggle}
+              onSelectionStart={handleWorldClockSelectionStart}
+              onToggleSelectAll={handleWorldClockToggleSelectAll}
+            />
+          }
         />
-      </div>
-      <div className="absolute inset-0" style={{ display: activeTab === 'stopwatch' ? undefined : 'none' }}>
-        <StopwatchPage />
-      </div>
-      <div className="absolute inset-0" style={{ display: activeTab === 'timer' ? undefined : 'none' }}>
-        <TimerPage />
-      </div>
+        <Route path="/stopwatch" element={<StopwatchPage />} />
+        <Route path="/timer" element={<TimerPage />} />
+        <Route path="*" element={<Navigate to="/alarm" replace />} />
+      </ActivityRouteHost>
       {activeTab === 'alarm' && selectionMode ? (
         <div className="absolute bottom-0 left-0 right-0 bg-app-surface border-t border-gray-100 pb-6 pt-2 z-30 flex items-center justify-center">
           <button
-            onClick={handleDeleteSelected}
+            {...bindTap({ kind: 'action', id: 'clock.alarm.deleteSelected' }, { onTrigger: handleDeleteSelected })}
             className="flex flex-col items-center justify-center gap-1 text-gray-700"
           >
             <IcDelete size={22} strokeWidth={dimens.icStrokeWidth} />
@@ -280,7 +251,7 @@ const ClockShell: React.FC = () => {
       ) : activeTab === 'world' && worldClockSelectionMode ? (
         <div className="absolute bottom-0 left-0 right-0 bg-app-surface border-t border-gray-100 pb-6 pt-2 z-30 flex items-center justify-center">
           <button
-            onClick={handleWorldClockDeleteSelected}
+            {...bindTap({ kind: 'action', id: 'clock.world.deleteSelected' }, { onTrigger: handleWorldClockDeleteSelected })}
             className="flex flex-col items-center justify-center gap-1 text-gray-700"
           >
             <IcDelete size={22} strokeWidth={dimens.icStrokeWidth} />
@@ -290,25 +261,20 @@ const ClockShell: React.FC = () => {
       ) : (
         <TabBar
           activeTab={activeTab || 'alarm'}
-          onChange={(tab) => {
-            if (tab === 'alarm') go('tab.alarm');
-            else if (tab === 'world') go('tab.world');
-            else if (tab === 'stopwatch') go('tab.stopwatch');
-            else if (tab === 'timer') go('tab.timer');
-          }}
+          bindTab={(tab) => bindNav(routes[tab], { replace: true })}
         />
       )}
 
-      {showAlarmEditModal ? (
+      {quickEditAlarm ? (
         <AlarmEditModal
-          alarm={editingAlarm}
-          onClose={() => setShowAlarmEditModal(false)}
+          alarm={quickEditAlarm}
+          closeBind={bindBack()}
           onSave={handleSaveAlarm}
           onMoreSettings={(hour, minute) => {
-            setEditingAlarm(prev => ({ ...prev, hour, minute }));
-            setShowAlarmEditModal(false);
+            setEditingAlarm({ ...quickEditAlarm, hour, minute });
             setAlarmEditorIsEditMode(true);
-            setShowAlarmEditor(true);
+            // The full editor replaces the quick editor: back from it returns to the list.
+            nav.replace(routes.alarm, {}, { search: { sheet: 'editor' } });
           }}
         />
       ) : null}
@@ -317,28 +283,77 @@ const ClockShell: React.FC = () => {
         <AlarmEditorSheet
           alarm={editingAlarm}
           isEdit={alarmEditorIsEditMode}
-          onClose={() => setShowAlarmEditor(false)}
+          onClose={() => back()}
+          closeBind={bindBack()}
+          onChange={updateAlarmDraft}
           onSave={handleSaveAlarm}
-          onOpenRepeat={() => setShowRepeat(true)}
+          repeatBind={bindNav(routes.alarm, { search: { sheet: 'repeat' } })}
         />
       ) : null}
+
+      {sheet === 'editor' && sheetParams.get('shiftPicker') === 'day' && editingAlarm.repeat === 'shift' && editingAlarm.shift && (() => {
+        const idx = Number(sheetParams.get('day') ?? -1);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= editingAlarm.shift.days.length) return null;
+        return (
+          <ShiftDayDialog
+            key={idx}
+            index={idx}
+            initial={editingAlarm.shift.days[idx]}
+            fallback={{ hour: editingAlarm.hour, minute: editingAlarm.minute }}
+            closeBind={bindBack()}
+            onSave={day => {
+              handleShiftChange({
+                ...editingAlarm.shift!,
+                days: editingAlarm.shift!.days.map((entry, i) => (i === idx ? day : entry)),
+              });
+              back();
+            }}
+          />
+        );
+      })()}
 
       {showRepeat ? (
         <RepeatSelectorSheet
           value={editingAlarm.repeat}
-          onSelect={repeat => setEditingAlarm(prev => ({ ...prev, repeat }))}
-          onClose={() => setShowRepeat(false)}
+          onSelect={repeat => updateAlarmDraft({ repeat })}
+          onClose={() => back()}
+          closeBind={bindBack()}
         />
       ) : null}
+
+      {sheet === 'custom' && (
+        <CustomRepeatSheet
+          days={editingAlarm.repeat === 'custom' ? editingAlarm.daysOfWeek : undefined}
+          closeBind={bindBack()}
+          onChange={daysOfWeek => {
+            if (daysOfWeek.length > 0) {
+              updateAlarmDraft({ repeat: 'custom', daysOfWeek });
+            } else {
+              updateAlarmDraft({ repeat: 'once', daysOfWeek: [] });
+            }
+          }}
+        />
+      )}
+
+      {sheet === 'shift' && (
+        <ShiftRepeatSheet
+          schedule={editingAlarm.shift}
+          active={editingAlarm.repeat === 'shift'}
+          time={{ hour: editingAlarm.hour, minute: editingAlarm.minute }}
+          picker={sheetParams.get('shiftPicker')}
+          dayIndex={Number(sheetParams.get('day') ?? -1)}
+          onChange={handleShiftChange}
+        />
+      )}
 
       {showCitySelector ? (
         <CitySelectorPage
           cities={CLOCK_CONFIG.cities}
           selectedCityIds={selectedCityIds}
           onSelect={handleSelectCity}
-          onClose={() => setShowCitySelector(false)}
+          onClose={() => back()}
+          closeBind={bindBack()}
           onAlreadySelected={() => {
-            setShowCitySelector(false);
             setShowCityExistsToast(true);
           }}
         />

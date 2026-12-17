@@ -1,5 +1,7 @@
-import { createAppStoreWithActions, memoSelector } from '../../os/createAppStore';
+import { memoSelector } from '../../os/appStoreRegistry';
+import { createDeviceAppStore } from '../../os/device/deviceStore';
 import { BROWSER_CONFIG } from './data';
+import { base36, nextStream } from '../../os/RandomService';
 
 // --- Types ---
 
@@ -41,10 +43,13 @@ const initialState: BrowserState = {
 
 // --- Store ---
 
-export const useBrowserStore = createAppStoreWithActions<BrowserState, BrowserActions>(
+// State lives in the device server session (device/stateOnly.ts); the actions
+// below run here as before and every write is saved there.
+export const useBrowserStore = createDeviceAppStore<BrowserState, BrowserActions>(
   'browser',
   initialState,
-  (set, get) => ({
+  { localKeys: [], syncSetState: true },
+  (_device, set, get) => ({
     setActiveTabId(id: string) {
       set({ activeTabId: id });
     },
@@ -59,7 +64,7 @@ export const useBrowserStore = createAppStoreWithActions<BrowserState, BrowserAc
     },
 
     addTab() {
-      const newId = Math.random().toString(36).substr(2, 9);
+      const newId = base36(nextStream('browser.tab'), 9);
       const { tabs } = get();
       set({
         tabs: [...tabs, { id: newId, url: '', title: '主页' }],

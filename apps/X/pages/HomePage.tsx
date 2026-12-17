@@ -7,11 +7,12 @@ import { useXGestures } from '../hooks/useXGestures';
 import { useXStrings } from '../hooks/useXStrings';
 import { XImage } from '../components/XMedia';
 import { BookmarkToast } from '../components/BookmarkToast';
-import { XRetweetSheet } from '../components/XRetweetSheet';
+import { XRetweetSheet, useRetweetSheetPostId } from '../components/XRetweetSheet';
 import { XTimelinePostCard } from '../components/XTimelinePostCard';
 import { useElementHeight } from '../hooks/useElementHeight';
 import { useVirtualList } from '../../../os/hooks/useVirtualList';
 import { getNextTimelineTopBarVisibility } from '../utils/topBarVisibility';
+import { routes } from '../routes';
 
 export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) => {
   const { forYou: posts, following: followingPosts } = useXHomeTimelines();
@@ -20,9 +21,10 @@ export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) 
   const toggleFollow = useXStore(s => s.toggleFollow);
   const toggleRetweet = useXStore(s => s.toggleRetweet);
   const location = useLocation();
-  const { bindTap, go } = useXGestures(isActive);
+  const { bindTap, nav, bindNav } = useXGestures(isActive);
   const s = useXStrings();
-  const [retweetMenuPostId, setRetweetMenuPostId] = useState<string | null>(null);
+  const retweetMenuPostId = useRetweetSheetPostId();
+  const openRetweetMenu = (postId: string) => nav.push(routes.home, {}, { search: { sheet: 'retweet', sheetPostId: postId }, keep: ['tab'] });
   const [showBookmarkToast, setShowBookmarkToast] = useState(false);
   const [isTopBarVisible, setIsTopBarVisible] = useState(true);
   const topBarRef = useRef<HTMLDivElement | null>(null);
@@ -47,7 +49,12 @@ export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) 
     getItemKey: (index, item) => item.id || `post-${index}`,
   });
 
+  // A new tab starts at the top. Only a real tab change: the page kept on the back stack
+  // (ActivityRouteHost) runs this effect again when shown, and must stay where it was left.
+  const shownTabRef = useRef(activeTab);
   useEffect(() => {
+    if (shownTabRef.current === activeTab) return;
+    shownTabRef.current = activeTab;
     parentRef.current?.scrollTo({ top: 0 });
     virtualizer.scrollToOffset(0);
   }, [activeTab, parentRef, virtualizer]);
@@ -85,7 +92,7 @@ export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) 
         }`}
       >
         <div className="flex items-center justify-between px-4 py-2">
-          <div className="w-8 h-8 rounded-full bg-gray-200 overflow-hidden cursor-pointer" {...bindTap('home.drawer.open')}>
+          <div className="w-8 h-8 rounded-full bg-gray-200 overflow-hidden cursor-pointer" {...bindNav(routes.home, { search: { menu: 'drawer' }, keep: ['tab'] })}>
             {user.avatar ? (
               <XImage src={user.avatar} alt={user.name} className="w-full h-full object-cover" />
             ) : (
@@ -101,14 +108,14 @@ export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) 
         <div className="flex border-b border-app-border">
           <div
             className={`flex-1 text-center py-3 cursor-pointer hover:bg-black/5 transition relative ${activeTab === 'foryou' ? 'font-bold' : 'text-gray-500'}`}
-            {...bindTap('home.feed.tab.toForyou')}
+            {...bindNav(routes.home, { search: { tab: 'foryou' }, replace: true })}
           >
             {s.home_tab_foryou}
             {activeTab === 'foryou' && <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-14 h-1 bg-blue-500 rounded-full" />}
           </div>
           <div
             className={`flex-1 text-center py-3 cursor-pointer hover:bg-black/5 transition relative ${activeTab === 'following' ? 'font-bold' : 'text-gray-500'}`}
-            {...bindTap('home.feed.tab.toFollowing')}
+            {...bindNav(routes.home, { search: { tab: 'following' }, replace: true })}
           >
             {s.home_tab_following}
             {activeTab === 'following' && <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-14 h-1 bg-blue-500 rounded-full" />}
@@ -162,7 +169,7 @@ export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) 
                     bookmark: activeTab === 'foryou' ? 'home.foryou.post.bookmark' : 'home.following.post.bookmark',
                     share: activeTab === 'foryou' ? 'home.foryou.post.share' : 'home.following.post.share',
                   }}
-                  onRetweetTrigger={setRetweetMenuPostId}
+                  onRetweetTrigger={openRetweetMenu}
                   onBookmarkAdded={() => setShowBookmarkToast(true)}
                   headerRight={
                     activeTab === 'foryou' && !isFollowing(sourceAuthorId) && sourceAuthorId !== user.id ? (
@@ -189,21 +196,13 @@ export const HomePage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) 
       </div>
 
       <div
-        {...bindTap('compose.open')}
+        {...bindNav(routes.compose)}
         className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 w-14 h-14 bg-blue-500 rounded-full flex items-center justify-center text-3xl shadow-lg cursor-pointer z-50"
       >
         +
       </div>
 
-      <XRetweetSheet
-        postId={retweetMenuPostId}
-        onClose={() => setRetweetMenuPostId(null)}
-        onRetweet={toggleRetweet}
-        onQuote={(postId) => {
-          go('compose.open', { quotedPostId: postId });
-        }}
-        onViewActivity={(postId) => go('status.activity.open', { id: postId })}
-      />
+      <XRetweetSheet postId={retweetMenuPostId} onRetweet={toggleRetweet} />
 
       <BookmarkToast visible={showBookmarkToast} onClose={() => setShowBookmarkToast(false)} />
     </div>

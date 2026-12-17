@@ -7,10 +7,15 @@ import { colors, colorsDark } from './res/colors';
 import { colorStates, colorStatesDark } from './res/colors.states';
 import { dimens } from './res/dimens';
 import { anim } from './res/anim';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Route } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { preload } from './data/loader';
 import { RedBookNavigationHandler } from './components/RedBookNavigationHandler';
-import { Layout } from './pages/Layout';
+import { Layout, MAIN_TAB_PATHS } from './pages/Layout';
+import { HomePage } from './pages/HomePage';
+import { ShopPage } from './pages/ShopPage';
+import { MessagePage } from './pages/MessagePage';
+import { MePage } from './pages/MePage';
 import { DetailPage } from './pages/DetailPage';
 import { PublishTextEntryPage } from './pages/publish/PublishTextEntryPage';
 import { PublishTextTemplatePage } from './pages/publish/PublishTextTemplatePage';
@@ -41,6 +46,8 @@ import FollowListPrivacyPage from './pages/privacy/FollowListPrivacyPage';
 import SystemPermissionPage from './pages/privacy/SystemPermissionPage';
 import PersonalizationPage from './pages/privacy/PersonalizationPage';
 import { EditProfilePage } from './pages/EditProfilePage';
+import { EditProfileFieldPage } from './pages/EditProfileFieldPage';
+import { EditProfileImagePage } from './pages/EditProfileImagePage';
 import { FollowListPage } from './pages/FollowListPage';
 import { UserPage } from './pages/UserPage';
 import { LikesAndCollectionsPage } from './pages/LikesAndCollectionsPage';
@@ -51,11 +58,10 @@ import { HistoryPage } from './pages/HistoryPage';
 
 export const RedBookApp: React.FC = () => {
   const { isDark } = useDarkMode();
-  // base dataset 的加载已经由 OS 的 lazy() + Suspense + AppLaunchSplash 三件套
+  // 与 device session 的同步由 OS 的 lazy() + Suspense + AppLaunchSplash 三件套
   // 在 component mount **之前**完成（见 os/data/appRegistry.tsx 的 lazy 包装）。
-  // 到这里 mount 时 `getBaseDataset()` 必非 null，无需 in-app gate / splash。
   // 保留 useEffect(preload()) 作幂等兜底：极少数路径（hot reload / 直接 mount）
-  // 可能绕过 OS lazy，preload() 内部有 cache 短路，重复调用零成本。
+  // 可能绕过 OS lazy，preload() 每个 session 只同步一次，重复调用零成本。
   useEffect(() => {
     void preload();
   }, []);
@@ -84,13 +90,14 @@ export const RedBookApp: React.FC = () => {
       `}</style>
       <MemoryRouter initialEntries={['/?tab=discover']}>
         <RedBookNavigationHandler />
-        <Routes>
+        {/* Main tabs keep one instance each, pages below the top stay as left (see ActivityRouteHost). */}
+        <ActivityRouteHost persistent={MAIN_TAB_PATHS}>
           <Route path="/" element={<Layout />}>
-            <Route index element={<div />} /> {/* Persistent HomePage is handled in Layout */}
-            <Route path="market" element={<div />} /> {/* Persistent ShopPage (Market) is handled in Layout */}
-            <Route path="message" element={<div />} /> {/* Persistent Message is handled in Layout */}
-            <Route path="me" element={<div />} /> {/* Persistent MePage is handled in Layout */}
-            
+            <Route index element={<HomePage />} />
+            <Route path="market" element={<ShopPage />} />
+            <Route path="message" element={<MessagePage />} />
+            <Route path="me" element={<MePage />} />
+
             <Route path="note/:id" element={<DetailPage />} />
             <Route path="publish/text" element={<PublishTextEntryPage />} />
             <Route path="publish/text/template" element={<PublishTextTemplatePage />} />
@@ -121,6 +128,8 @@ export const RedBookApp: React.FC = () => {
             <Route path="settings/privacy/system-permission" element={<SystemPermissionPage />} />
             <Route path="settings/privacy/personalization" element={<PersonalizationPage />} />
             <Route path="edit-profile" element={<EditProfilePage />} />
+            <Route path="edit-profile/field/:field" element={<EditProfileFieldPage />} />
+            <Route path="edit-profile/image/:type" element={<EditProfileImagePage />} />
             <Route path="user/allUser" element={<FollowListPage />} />
             <Route path="user/:userId" element={<UserPage />} />
             <Route path="message/likes" element={<LikesAndCollectionsPage />} />
@@ -129,7 +138,7 @@ export const RedBookApp: React.FC = () => {
             <Route path="addfriend" element={<AddFriendPage />} />
             <Route path="history" element={<HistoryPage />} />
           </Route>
-        </Routes>
+        </ActivityRouteHost>
       </MemoryRouter>
     </div>
   );

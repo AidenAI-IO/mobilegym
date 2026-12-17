@@ -3,12 +3,15 @@ import { useLocation } from 'react-router-dom';
 import { useXStore, selectTrends, selectUser } from '../state';
 import { useXGestures } from '../hooks/useXGestures';
 import { useXStrings } from '../hooks/useXStrings';
+import globalTrendsImage from '../assets/global_trends.jpg';
+import { routes } from '../routes';
+import { resolveCdnUrl } from '../../../os/utils/cdn';
 
 export const SearchPage: React.FC<{ isActive?: boolean }> = ({ isActive = true }) => {
   const trends = selectTrends();
   const user = useXStore(selectUser);
   const location = useLocation();
-  const { bindTap } = useXGestures(isActive);
+  const { bindTap, bindNav } = useXGestures(isActive);
   const s = useXStrings();
 
   const searchParams = new URLSearchParams(location.search);
@@ -36,31 +39,31 @@ export const SearchPage: React.FC<{ isActive?: boolean }> = ({ isActive = true }
   }, [activeTab, trends]);
 
   const tabs = [
-    { key: 'foryou', label: s.search_tab_foryou, transitionId: 'search.tab.toForyou' as const },
-    { key: 'trending', label: s.search_tab_trending, transitionId: 'search.tab.toTrending' as const },
-    { key: 'news', label: s.search_tab_news, transitionId: 'search.tab.toNews' as const },
-    { key: 'sports', label: s.search_tab_sports, transitionId: 'search.tab.toSports' as const },
-    { key: 'entertainment', label: s.search_tab_entertainment, transitionId: 'search.tab.toEntertainment' as const },
+    { key: 'foryou', label: s.search_tab_foryou },
+    { key: 'trending', label: s.search_tab_trending },
+    { key: 'news', label: s.search_tab_news },
+    { key: 'sports', label: s.search_tab_sports },
+    { key: 'entertainment', label: s.search_tab_entertainment },
   ];
 
   return (
     <div className="flex flex-col pt-10 bg-app-bg min-h-full text-app-text">
       <div className="px-4 py-2 flex items-center gap-4">
-        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-app-text font-bold overflow-hidden cursor-pointer" {...bindTap('search.drawer.open')}>
-          {user.avatar ? <img src={user.avatar} alt={user.name} className="w-full h-full object-cover" /> : user.name[0]}
+        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-app-text font-bold overflow-hidden cursor-pointer" {...bindNav(routes.search, { search: { menu: 'drawer' }, keep: ['tab'] })}>
+          {user.avatar ? <img src={resolveCdnUrl(user.avatar)} alt={user.name} className="w-full h-full object-cover" /> : user.name[0]}
         </div>
-        <div className="flex-1 bg-app-surface rounded-full px-4 py-2 text-gray-500 text-center cursor-pointer" {...bindTap('search.input.open')}>
+        <div className="flex-1 bg-app-surface rounded-full px-4 py-2 text-gray-500 text-center cursor-pointer" {...bindNav(routes.searchInput)}>
           ⌕ {s.search_input_placeholder}
         </div>
         <div className="w-6 text-center">⋯</div>
       </div>
 
       <div className="flex border-b border-app-border mt-2 overflow-x-auto no-scrollbar">
-        {tabs.map(({ key, label, transitionId }) => (
+        {tabs.map(({ key, label }) => (
           <div
             key={key}
             className={`px-4 py-2 whitespace-nowrap cursor-pointer relative ${activeTab === key ? 'font-bold' : 'text-gray-500'}`}
-            {...bindTap(transitionId)}
+            {...bindNav(routes.search, { search: { tab: key as (typeof routes.search.search.tab)[number] }, replace: true })}
           >
             {label}
             {activeTab === key && <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-8 h-1 bg-blue-500 rounded-full" />}
@@ -69,20 +72,24 @@ export const SearchPage: React.FC<{ isActive?: boolean }> = ({ isActive = true }
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {activeTab === 'foryou' && (
-          <div className="border-b border-app-border relative h-48 bg-app-surface flex items-end p-4 overflow-hidden">
-            {trends.find(trend => trend.id === 't_promo_1')?.image && (
-              <img src={trends.find(trend => trend.id === 't_promo_1')?.image} alt="Promo trend" className="absolute inset-0 w-full h-full object-cover opacity-60" />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black to-transparent" />
-            <div className="relative z-10">
-              <div className="text-sm font-bold uppercase tracking-wider mb-1 flex items-center gap-2">
-                {trends.find(trend => trend.id === 't_promo_1')?.category}
+        {activeTab === 'foryou' && (() => {
+          const promoTrend = trends.find(trend => trend.id === 't_promo_1');
+          const promoImage = promoTrend?.image ? resolveCdnUrl(promoTrend.image) : undefined;
+          return (
+            <div className="border-b border-app-border relative h-48 bg-app-surface flex items-end p-4 overflow-hidden">
+              {promoImage && (
+                <img src={promoImage} alt="Promo trend" className="absolute inset-0 w-full h-full object-cover opacity-60" />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black to-transparent" />
+              <div className="relative z-10">
+                <div className="text-sm font-bold uppercase tracking-wider mb-1 flex items-center gap-2">
+                  {promoTrend?.category}
+                </div>
+                <div className="text-xl font-bold leading-tight w-3/4">{promoTrend?.title}</div>
               </div>
-              <div className="text-xl font-bold leading-tight w-3/4">{trends.find(trend => trend.id === 't_promo_1')?.title}</div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'news' && <div className="p-8 text-2xl font-bold">{s.search_news_empty}</div>}
 
@@ -125,7 +132,7 @@ export const SearchPage: React.FC<{ isActive?: boolean }> = ({ isActive = true }
           <div>
             {activeTab === 'trending' && (
               <div className="border-b border-app-border relative h-40 bg-app-bg flex items-end p-4 overflow-hidden mx-4 mt-4 rounded-xl border border-app-border">
-                <img src="https://pbs.twimg.com/media/GhV3RrObsAAEetk.jpg" alt="Global trends" className="absolute inset-0 w-full h-full object-cover opacity-40" />
+                <img src={globalTrendsImage} alt="Global trends" className="absolute inset-0 w-full h-full object-cover opacity-40" />
                 <div className="relative z-10">
                   <div className="text-xl font-bold">{s.search_global_trends_title}</div>
                   <div className="text-sm text-gray-500">{s.search_global_trends_subtitle}</div>
@@ -137,7 +144,7 @@ export const SearchPage: React.FC<{ isActive?: boolean }> = ({ isActive = true }
             )}
 
             {filteredTrends.filter(trend => !trend.image && trend.type !== 'sports_match').map(trend => (
-              <div key={trend.id} className="py-3 px-4 border-b border-app-border flex justify-between items-start active:bg-black/5 cursor-pointer transition-colors" {...bindTap('trend.open', { params: { id: trend.id } })}>
+              <div key={trend.id} className="py-3 px-4 border-b border-app-border flex justify-between items-start active:bg-black/5 cursor-pointer transition-colors" {...bindNav(routes.searchInput)}>
                 <div>
                   {activeTab === 'trending' ? (
                     <div className="font-bold text-md">{trend.title}</div>
@@ -157,7 +164,7 @@ export const SearchPage: React.FC<{ isActive?: boolean }> = ({ isActive = true }
         )}
       </div>
 
-      <div {...bindTap('compose.open')} className="fixed bottom-20 right-4 w-14 h-14 bg-blue-500 rounded-full flex items-center justify-center text-3xl shadow-lg cursor-pointer z-50">
+      <div {...bindNav(routes.compose)} className="fixed bottom-20 right-4 w-14 h-14 bg-blue-500 rounded-full flex items-center justify-center text-3xl shadow-lg cursor-pointer z-50">
         +
       </div>
     </div>

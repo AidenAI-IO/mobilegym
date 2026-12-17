@@ -1,7 +1,9 @@
 
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useWechatStrings } from './hooks/useWechatStrings';
-import { MemoryRouter as Router, Routes, Route, Outlet, useLocation, useNavigate, UNSAFE_NavigationContext, Navigate } from 'react-router-dom';
+import { RouteScrollContainer } from '../../os/components/RouteScrollContainer';
+import { MemoryRouter as Router, Route, Outlet, useLocation, useNavigate, UNSAFE_NavigationContext, Navigate } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import { IcMessageSquare, IcUserAdd, IcScan, IcQrCode } from './res/icons';
 import './styles/index.css';
 import TopBar from './components/TopBar';
@@ -91,11 +93,12 @@ import WechatTrustDevicePage from './pages/auth/TrustDevice';
 import WechatDeviceManagementPage from './pages/auth/DeviceManagement';
 import { PaymentConfirmationPage } from './pages/pay/PaymentConfirmationPage';
 import { ShareForwardPage } from './pages/share/ShareForwardPage';
-import { useAppNavigate } from './navigation';
+import { useNav } from '../../os/navigation';
 import { useWechatGestures } from './hooks/useWechatGestures';
 import { useAppNavigationHandler } from '../../os/hooks/useAppNavigationHandler';
 import { AppNavigatorRegistry } from '../../os/AppNavigatorRegistry';
 import { useActivityContext } from '../../os/ActivityContext';
+import { TaskManager } from '../../os/TaskManager';
 import { dimensToCssVars, themeToCssVars } from '../../os/utils/themeToCssVars';
 import { applySkinToThemeColors } from '../../os/SkinService';
 import { useDarkMode } from '../../os/hooks/useDarkMode';
@@ -106,6 +109,7 @@ import { anim } from './res/anim';
 import { dimens } from './res/dimens';
 import { useWechatStore } from './state';
 import * as TimeService from '../../os/TimeService';
+import { routes } from './routes';
 
 const POST_MOMENT_TRY_EXIT_EVENT = 'wechat:postMoment:tryExit';
 const POST_TEXT_MOMENT_TRY_EXIT_EVENT = 'wechat:postTextMoment:tryExit';
@@ -124,8 +128,8 @@ const AuthGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 const WechatNavigationHandler: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { go, back } = useAppNavigate();
-  const { activityId } = useActivityContext();
+  const nav = useNav(); const back = nav.back;
+  const { taskId, activityId } = useActivityContext();
   const { navigator } = React.useContext(UNSAFE_NavigationContext);
 
   // 跟踪历史索引
@@ -147,13 +151,13 @@ const WechatNavigationHandler: React.FC = () => {
     const searchParams = new URLSearchParams(location.search);
     const menu = searchParams.get('menu');
     if (location.pathname === '/moments/media-picker' && menu === 'preview') {
-      go('moments.mediaPicker.preview.close');
+      nav.replace(routes.momentsMediaPicker, {}, { search: { menu: null }, keep: ['albumId'] });
       return true;
     }
     if (/^\/chat\/[^/]+\/media-picker$/.test(location.pathname) && menu === 'preview') {
       const chatId = location.pathname.match(/^\/chat\/([^/]+)\/media-picker$/)?.[1];
       if (chatId) {
-        go('chat.mediaPicker.preview.close', { id: chatId });
+        nav.replace(routes.chatMediaPicker, { id: chatId }, { search: { menu: null }, keep: ['albumId'] });
         return true;
       }
     }
@@ -174,34 +178,50 @@ const WechatNavigationHandler: React.FC = () => {
       return true;
     }
     return false;
-  }, [back, go, location.pathname, location.search, navigator]);
+  }, [back, nav, location.pathname, location.search, navigator]);
+
+  const backRef = useRef(handleBackPress);
+  backRef.current = handleBackPress;
 
   useEffect(() => {
+    if (!activityId) return;
+    const state = TaskManager.getState();
+    const task = taskId ? state.tasks.find(t => t.taskId === taskId) : null;
+    const isInForeignTask = task != null && task.rootAppId !== 'wechat';
+    const isTaskRoot = task == null || task.stack[0]?.activityId === activityId;
+    if (isInForeignTask || !isTaskRoot) return;
+
     // 默认 replace=true（兼容 OS 内部 finishActivity/back 等"重置到根"的旧调用），
     // 但调用方显式传 { replace: false } 时尊重之 —— singleTask 启动需要 push 才能保留 '/' 在历史栈底。
-    const navFn = (path: string, opts?: { replace?: boolean }) => {
-      navigate(path, { replace: opts?.replace ?? true });
+    const activityNav = {
+      navigate: (path: string, opts?: { replace?: boolean }) => {
+        navigate(path, { replace: opts?.replace ?? true });
+      },
+      back: () => backRef.current(),
     };
-    AppNavigatorRegistry.registerActivity(activityId, { navigate: navFn, back: handleBackPress }, 'wechat');
+    AppNavigatorRegistry.registerActivity(activityId, activityNav, 'wechat');
 
     return () => {
-      AppNavigatorRegistry.unregisterActivity(activityId);
+      AppNavigatorRegistry.unregisterActivity(activityId, activityNav);
     };
-  }, [activityId, handleBackPress, navigate]);
+  }, [activityId, navigate, taskId]);
 
   useAppNavigationHandler('wechat', { onBack: handleBackPress });
 
   return null;
 };
 
+/** The main tabs: one instance each, kept while you are on another tab (ActivityRouteHost). */
+const MAIN_TAB_PATHS = ['/', '/contacts', '/discover', '/me'] as const;
+
 const Layout = () => {
   const t = useWechatStrings();
   const location = useLocation();
   const path = location.pathname;
-  const { bindTap, bindBack } = useWechatGestures();
+  const { bindNav, bindBack, nav } = useWechatGestures();
 
   const searchParams = new URLSearchParams(location.search);
-  const isMainTab = ['/', '/contacts', '/discover', '/me'].includes(path);
+  const isMainTab = (MAIN_TAB_PATHS as readonly string[]).includes(path);
 
   const showPlusMenu = isMainTab && searchParams.get('menu') === 'plus';
   const showCameraMenu = (path === '/moments' || path.startsWith('/moments/')) && searchParams.get('menu') === 'camera';
@@ -230,11 +250,6 @@ const Layout = () => {
     '/settings/security-center/delete-account/confirm',
   ].includes(path) || isChatSearchPage || isChatMediaPickerPage || isChatSelectFilePage || isChatImagePreview;
 
-  const visitedTabs = React.useRef<Set<string>>(new Set([path]));
-  if (isMainTab && !visitedTabs.current.has(path)) {
-    visitedTabs.current.add(path);
-  }
-
   return (
     <div className="relative w-full h-full bg-app-bg flex flex-col overflow-hidden">
       {!isSpecialFullScreen && !isMePage && (
@@ -249,57 +264,26 @@ const Layout = () => {
           paddingBottom: showTabs ? '56px' : '0'
         }}>
 
-        {/* Main Tabs: Always mounted using CSS display to preserve state */}
-        <div
-          data-scroll-container="main"
-          data-scroll-direction="vertical"
-          className="h-full overflow-y-auto no-scrollbar"
-          style={{ display: path === '/' ? 'block' : 'none', paddingTop: '92px' }}
-        >
-          <ChatList />
-        </div>
-
-        {(visitedTabs.current.has('/contacts') || path === '/contacts') && (
-          <div
-            className="h-full overflow-hidden"
-            style={{ display: path === '/contacts' ? 'block' : 'none', paddingTop: '88px' }}
-          >
-            <Contacts />
+        {/* Main tabs keep one instance each, sub-pages stay on the back stack (ActivityRouteHost);
+            each page instance renders its own copy of this layout. */}
+        {path === '/contacts' ? (
+          <div className="h-full overflow-hidden" style={{ paddingTop: '88px' }}>
+            <Outlet />
           </div>
-        )}
-
-        {(visitedTabs.current.has('/discover') || path === '/discover') && (
-          <div
-            data-scroll-container="main"
-            data-scroll-direction="vertical"
+        ) : isMainTab ? (
+          <RouteScrollContainer
             className="h-full overflow-y-auto no-scrollbar"
-            style={{ display: path === '/discover' ? 'block' : 'none', paddingTop: '88px' }}
+            style={{ paddingTop: path === '/' ? '92px' : path === '/discover' ? '88px' : undefined }}
           >
-            <DiscoverPage />
-          </div>
-        )}
-
-        {(visitedTabs.current.has('/me') || path === '/me') && (
-          <div
-            data-scroll-container="main"
-            data-scroll-direction="vertical"
-            className="h-full overflow-y-auto no-scrollbar"
-            style={{ display: path === '/me' ? 'block' : 'none' }}
-          >
-            <Me />
-          </div>
-        )}
-
-        {/* Sub-pages: Use Outlet as usual */}
-        {!isMainTab && (
-          <div
-            data-scroll-container="main"
-            data-scroll-direction="vertical"
+            <Outlet />
+          </RouteScrollContainer>
+        ) : (
+          <RouteScrollContainer
             className="h-full overflow-y-auto no-scrollbar"
             style={{ paddingTop: (isSpecialFullScreen || isIndividualMomentsPage) ? '0' : '88px' }}
           >
             <Outlet />
-          </div>
+          </RouteScrollContainer>
         )}
       </div>
 
@@ -315,18 +299,18 @@ const Layout = () => {
             <div className="absolute top-[-6px] right-[10px] w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-b-[6px] border-b-(--app-c-wechat-app-border-bottom-4c4c)"></div>
 
             <div className="flex items-center px-4 py-3 active:bg-white/10 gap-3 border-b border-white/10 cursor-pointer"
-              {...bindTap<HTMLDivElement>('plusMenu.startGroup.open', { stopPropagation: true })}>
+              {...bindNav(routes.startGroup, { replace: true, stopPropagation: true })}>
               <IcMessageSquare size={dimens.icSizePlusMenu} className="text-white" fill="white" />
               <span className="text-white text-(--app-wechat-app-text-size-16)">{t.contacts_start_group}</span>
             </div>
             <div className="flex items-center px-4 py-3 active:bg-white/10 gap-3 border-b border-white/10 cursor-pointer"
-              {...bindTap<HTMLDivElement>('plusMenu.addFriend.open')}>
+              {...bindNav(routes.addFriend, { replace: true })}>
               <IcUserAdd size={dimens.icSizePlusMenu} className="text-white" />
               <span className="text-white text-(--app-wechat-app-text-size-16)">{t.contacts_add_friend}</span>
             </div>
             <div
               className="flex items-center px-4 py-3 active:bg-white/10 gap-3 border-b border-white/10 cursor-pointer"
-              {...bindTap<HTMLDivElement>('plusMenu.scan.open')}
+              {...bindNav(routes.scan, { replace: true })}
             >
               <IcScan size={dimens.icSizePlusMenu} className="text-white" />
               <span className="text-white text-(--app-wechat-app-text-size-16)">{t.discover_scan}</span>
@@ -348,17 +332,14 @@ const Layout = () => {
           ></div>
           <div className="relative bg-(--app-c-chat-input-bar-bg) rounded-t-[12px] overflow-hidden animate-slide-up w-full">
             <button
-              {...bindTap<HTMLButtonElement>('moments.camera.open')}
+              {...bindNav(routes.camera, { replace: true })}
               className="w-full bg-app-surface h-16 flex flex-col items-center justify-center border-b border-(--app-c-tw-border-gray-100) active:bg-(--app-c-tw-bg-gray-50)"
             >
               <span className="text-(--app-title-text-size-17) text-black">{t.moments_shoot}</span>
               <span className="text-(--app-hint-text-size-12) text-(--app-c-tw-text-gray-400)">{t.moments_photo_video}</span>
             </button>
             <button
-              {...bindTap<HTMLButtonElement>('moments.post.open.fromAlbum', {
-                stopPropagation: true,
-                params: { albumId: 'all' },
-              })}
+              {...bindNav(routes.momentsMediaPicker, { search: { albumId: 'all' }, replace: true, stopPropagation: true })}
               className="w-full bg-app-surface h-16 flex items-center justify-center active:bg-(--app-c-tw-bg-gray-50)"
             >
               <span className="text-(--app-title-text-size-17) text-black">{t.moments_from_album}</span>
@@ -446,7 +427,8 @@ const WechatLayout: React.FC = () => {
       <WechatNavigationHandler />
       <SessionExpiryWatcher />
       <LoginExpiredModalLayer />
-      <Routes>
+      {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+      <ActivityRouteHost persistent={MAIN_TAB_PATHS}>
         <Route path="/auth/login" element={<WechatLoginPage />} />
         <Route path="/auth/register" element={<WechatRegisterPage />} />
         <Route path="/auth/forgot-password" element={<WechatForgotPasswordPage />} />
@@ -554,7 +536,7 @@ const WechatLayout: React.FC = () => {
           <Route path="wechat-sports/profile/:id" element={<SportsFriendProfile />} />
           <Route path="wechat-sports/privacy" element={<SportsPrivacySettings />} />
         </Route>
-      </Routes>
+      </ActivityRouteHost>
     </Router>
   );
 };

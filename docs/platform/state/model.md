@@ -9,7 +9,7 @@ How MobileGym represents, persists, snapshots, diffs, and resets the entire devi
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │ Per-app                                                          │
-│   apps/<App>/state.ts             Zustand store, persisted       │
+│   apps/<App>/state.ts             mirror of the device session   │
 │   apps/<App>/data/defaults.json   initial runtime values         │
 │   apps/<App>/data/*.json         "world data" (lazy-loaded,     │
 │                                    NOT in snapshots)             │
@@ -44,7 +44,7 @@ Large public entities the app displays: posts, products, train stations, places,
 
 Per-environment state the agent can affect: the current user's profile and settings, drafts, likes, sent messages, edits to specific world entities, created entities.
 
-- Lives in `apps/<App>/state.ts`, persisted to localStorage at the `<appId>` key.
+- Lives in the app's device server session; `apps/<App>/state.ts` (`createDeviceAppStore`) mirrors it. See [`device-server.md`](device-server.md).
 - Initialized from `apps/<App>/data/defaults.json` (also small — only the seed values).
 - **Persisted.** **Part of `__SIM__.getState().apps.<appId>`.** **Reset by `__SIM__.reset()`.**
 
@@ -109,7 +109,7 @@ Overlay-completeness rule — overlays must store **complete entities** at all t
 | absent | exists | Plain base, no runtime change — `view_post(id)` falls back to base |
 | absent | absent | No such entity |
 
-Why "complete entities only" matters: `__SIM__.setState({ ...patch }, { deep: true })` is a write command, **not** a long-term data shape. Deep-merging a partial onto an absent overlay would silently create a runtime entity that fails the schema. To inject a scenario, read the full entity through the App accessor first (`base_note("id")` or `view_note("id")`), mutate fields, then write the full entity back.
+Why "complete entities only" matters: `__SIM__.setState({ ...patch }, { deep: true })` is a write command, **not** a long-term data shape. Deep-merging a partial onto an absent overlay would silently create a runtime entity that fails the schema. To inject a scenario, read the full entity through the App accessor first (`state_note("id")` or `view_note("id")`; device-backed accessors get `view_*` records from the device server), mutate fields, then write the full entity back.
 
 `setState` deep-merge semantics:
 
@@ -232,7 +232,7 @@ Forbidden in `task.py` / `defs.py`:
 - Treating `state.<entities>[id]` as the resolved view (it isn't — overlays may be partial, missing, or tombstoned).
 - Returning `base_<entity>` as the answer (bypasses overlay rules).
 
-The boundary is deliberate: short-term we read JSON from disk; medium-term `apps/<App>/data/*.json` may move behind `/api/sim-data/...` or SQLite. Task code that goes through `view_*` survives that migration; task code that calls `json.load` will break.
+The boundary is deliberate: catalog-backed apps resolve base + overlay through the device server (`DeviceView` in `bench_env/env/device_view.py`), while remaining apps still read base JSON from disk. Task code that goes through `view_*` survives migrations to the device server; task code that calls `json.load` directly will break.
 
 ### Multi-user state shapes
 
@@ -289,15 +289,16 @@ export async function preload(): Promise<void> {
 }
 ```
 
-**Bench accessibility depends on how the app consumes the loaded data**:
+**Bench accessibility depends on how the app hosts and consumes its world data**:
 
 | Consumer pattern | Where the data lives | Visible to `__SIM__.getState()`? |
 |---|---|---|
-| **Store action** (X, RedBook) | Loader runs, then a store action writes it into the Zustand store | ✅ yes |
-| **Hook** (Bilibili, Ebay, Spotify) | Loader caches in module scope; component hooks read from there | ❌ no |
-| **Service** (Railway12306) | Loader hands off to a service singleton | ❌ no |
+| **Device server module** (RedBook, Bilibili, X, Reddit, Ebay, Weather, Railway12306 schedules) | Catalog lives in `apps/<App>/device/` and is queried on demand via `useDeviceQuery`; `loader.ts` only syncs the session mirror (`ensureSynced`) and optionally prefetches hot views. See [`device-server.md`](device-server.md). | Overlay only (judges read resolved views via `DeviceView`) |
+| **Hook / module cache** (Spotify, Map reference JSON) | Loader fetches read-only JSON into module scope; component hooks read from there | ❌ no |
+| **Service** (Railway12306 station/city reference lists) | Loader hands reference tables off to a service singleton | ❌ no |
+| **Store action** (when runtime-mutable data must enter snapshots) | Loader runs, then a store action writes it into the app store | ✅ yes |
 
-If a bench task needs to read or write a large-data field, the app must use the **store-action** pattern — load it into Zustand on boot or on demand, so it appears in `apps.<appId>.x` in `__SIM__.getState()`. Hook / service patterns are valid for display-only data.
+Large catalogs for new apps should live in a device server module (`apps/<App>/device/`) rather than being fetched into browser memory. If a bench task needs to read or write a mutable field, keep it in the store's runtime overlay so it appears under `apps.<appId>` in `__SIM__.getState()`. Browser-side hook / service loaders remain valid for small read-only reference tables.
 
 When to split — rule of thumb:
 
@@ -426,7 +427,7 @@ Current behavior:
 
 | Property | Behavior |
 |---|---|
-| Persistence | `createAppStoreWithActions` excludes `_temp` from localStorage by default. If you use a custom `partialize`, keep that exclusion. |
+| Persistence | List `_temp` (and any other page-only key) in `createDeviceAppStore`'s `localKeys`: it stays on the page and never enters the device session. |
 | Snapshot | `_temp` is still visible in `__SIM__.getState()` because snapshots read the in-memory store and strip only functions. |
 | Bench diff | `BaseTask.always_ignore` includes `apps.*._temp`, so `_temp` changes are filtered from unexpected-side-effect warnings by default. |
 
@@ -447,11 +448,9 @@ Common mistakes: a `createDraft` field belongs at the top level (it represents i
 
 ### Persistence contract: snapshot tables must survive reload
 
-If a runtime entity table appears in the snapshot (i.e. it's reachable from `__SIM__.getState().apps.<appId>.x`), `partialize` **must keep it**. Excluding a snapshot-visible table from persistence breaks two invariants at once: the bench's init/current diff becomes unstable across reloads, and any user-created content (posts, comments, threads) is lost on refresh.
+If a runtime entity table appears in the snapshot (i.e. it's reachable from `__SIM__.getState().apps.<appId>.x`), it **must live in the device session**, i.e. not be listed in `localKeys`. A snapshot-visible table kept page-only breaks two invariants at once: the bench's init/current diff becomes unstable across reloads, and any user-created content (posts, comments, threads) is lost on refresh.
 
-The default `partialize` from `createAppStoreWithActions` already does the right thing — it strips functions and `_temp`, keeps everything else. If you write a custom `partialize`, make sure every business-entity field is in the allowlist.
-
-The audit rule is simple: **whatever is in the snapshot must be in `partialize`**, except `_temp` and functions.
+The audit rule is simple: **whatever is in the snapshot is session state**, except `_temp`-style UI scratch keys in `localKeys` and functions.
 
 ### Snapshot exposure rules
 
@@ -487,19 +486,14 @@ Inside an app's runtime overlay, some fields are **logically read-only** (curren
 The framework doesn't enforce a distinction — it's a coding convention. But two patterns make life easier:
 
 - Keep **structural constants** (tab definitions, service grids, feature flags) in `constants.ts`, not `defaults.json`. They're the same for every user; bench_env will never write to them.
-- Use a `_temp` field (or skip persistence for specific keys via Zustand `partialize`) for ephemeral UI runtime state (open dialogs, current scroll position) that should not persist and should be ignored by side-effect checks.
+- Use a `_temp` field, listed in `localKeys`, for ephemeral UI runtime state (open dialogs, current scroll position) that should not persist and should be ignored by side-effect checks.
 
 ```ts
-createAppStoreWithActions(
+createDeviceAppStore<HabitsState, HabitsActions>(
   'habits',
   initialState,
-  (set) => ({ /* actions */ }),
-  {
-    partialize: (state) => {
-      const { _temp, ...persisted } = state;
-      return persisted;             // _temp never enters localStorage
-    },
-  },
+  { localKeys: ['_temp'], syncSetState: true }, // _temp never enters the device session
+  (_device, set, get) => ({ /* actions */ }),
 );
 ```
 
@@ -651,7 +645,7 @@ The `scripts/lint_store_getters.mjs` linter catches violations of this rule.
 | Permission grants | `os.permissions` | `permissions[appId][permId] = 'not_requested' / 'granted' / 'denied' / 'denied_forever'` |
 | `ContentProvider` data | `os.providers` | contacts, SMS, media |
 
-This is persisted as a single `os_state` localStorage entry plus separate per-provider stores. **`build` info and `telephony` are managed via the `managers/registry.ts` override mechanism** so the benchmark can inject scenarios (different device profiles, carriers, etc.) without rewriting the store.
+`OsStateStore` is persisted in the page's device server session under the `os_state` slot (via `createOsStore`); providers live in the same session via `createProviderStore`. **`build` info and `telephony` are managed via the `managers/registry.ts` override mechanism** (`os_overrides` session slot) so the benchmark can inject scenarios (different device profiles, carriers, etc.) without rewriting the store.
 
 ## Managers — write facades
 
@@ -686,7 +680,7 @@ ContentResolver.insert('content://sms/messages?conversationId=thread-1', {
 
 Each provider:
 
-- Is its own persisted Zustand store.
+- Lives in the device server session via `createProviderStore` (`os/providers/providerStore.ts`) and is mirrored into a Zustand store on the page.
 - Is excluded from the `os.services` snapshot section because it's substantive content, not service runtime.
 - **Appears in `os.providers.<name>`** in `__SIM__.getState()` so judges can read it.
 - Is reset by `__SIM__.reset()`.
@@ -712,37 +706,37 @@ await window.__SIM__.reset();        // factory reset + page reload
 await window.__SIM__.resetState();   // factory reset, no reload
 ```
 
-Both go through `_resetStateCore()` in `os/OSContext.tsx`, which runs in a deliberate order so the cleared in-memory state can't be re-persisted by the browser's beforeunload flush. The full sequence:
+Both go through `resetStateCore()` in `os/sim/simResetCore.ts`, which runs in a deliberate order so in-flight work from the previous episode cannot race with the fresh session. The full sequence:
 
-1. **`beginPersistReset()`** — set a guard so any pending zustand-persist writes are dropped instead of racing with the clear.
-2. **`resetAllAppStores()`** — reset every app-store registered via `createAppStore*` to its initial state.
-3. **`resetAllOsStores()`** — reset every OS-side service / provider store registered via `createOsStore*` (both `_registry` and `_providerRegistry`).
-4. **`OsStateStore.reset()`** — reset the merged OS settings / hardware / permissions / preferences bucket to `OS_DEFAULTS`.
-5. **`TaskManager.reset()`** — clear the task stack, return to the desktop.
-6. **`cancelAllPendingPersistWrites()` + `localStorage.clear()`** — only after the in-memory state is clean does localStorage get wiped, so the persist layer can't write the just-cleared state back.
-7. **`TextSelectionService.hideSelectionMenu()` + `await clearFileSystemDB()` + a second `cancelAllPendingPersistWrites()` / `localStorage.clear()`** — handle the async file-system clear and one final cancel/clear in case anything queued during teardown.
+1. **`DeviceClient.resetSession()`** — drop the current device server session (bumping generation so in-flight/queued work from the old episode is abandoned as `DeviceStaleError`, and clearing all device-backed OS stores, app state, providers, and `/sdcard`) and start a fresh one.
+2. **`resetAllAppStores()` + `resetAllOsStores()`** — reset every app store (`createDeviceAppStore`), persistent/volatile OS store (`createOsStore` / `createVolatileOsStore`), and content provider (`createProviderStore`) back to defaults in memory without writing back to the session.
+3. **`TaskManager.reset()` + `TextSelectionService.hideSelectionMenu()`** — clear the task stack back to the desktop and dismiss selection menus.
+4. **`await clearFileSystemDB()` + `await deletingSession` + `await initFileSystemWithin(5000)`** — clear the in-memory file-system mirror, await old-session teardown, and initialize the fresh session's file system (plus re-resolve theme defaults if loaded).
+5. **`ACTION_BOOT_COMPLETED`** — re-broadcast boot completion for no-reload callers so derived services (AlarmManager, MediaSession) re-publish from default stores.
 
-`reset()` calls `_resetStateCore()` then `window.location.reload()`. `resetState()` does the same work without the reload — useful when the test harness will reload the page itself.
+`reset()` calls `resetStateCore()` then `window.location.reload()`. `resetState()` does the same work without the reload — useful when the test harness will reload the page itself.
 
-Provider stores reset through step 3 (the registry walk) but their localStorage keys (`provider_sms`, `provider_contacts`, `provider_media`) are also wiped by step 6's `localStorage.clear()`.
+Provider and OS stores reset through steps 1 and 2. Their data lives in the device session (`os_state`, `os_clipboard`, `os_launcher`, `os_theme`, `os_random`, `os_overrides`, `os_wmr_vars`, `provider_sms`, `provider_contacts`, `provider_media`), which `DeviceClient.resetSession()` drops; the next session starts clean.
 
 ### Inject
 
 ```js
-window.__SIM__.setState(
+await window.__SIM__.setState(
   { apps: { wechat: { user: { id: 'u_42' } } } },
   { deep: true },                    // merge nested objects instead of overwriting
 );
 
-window.__SIM__.setState(snapshot, { deep: true, reload: true });
+await window.__SIM__.setState(snapshot, { deep: true, reload: true });
 // ↑ used for "restore from snapshot": writes the patch + reloads to repaint everything
 ```
+
+`setState()` is asynchronous (`Promise<void>`) because it synchronizes targeted device-backed stores, OS stores, providers, and `os.fileSystem` with the device server; multi-target patches roll back earlier targets (including FS tree and blob bytes) if any target rejects. Always `await` it before reading state or navigating.
 
 Inject lets tasks set up arbitrary initial conditions: pre-populate a contact list, set an account balance, mark a message as read. Without `setState`, every task would need to drive the simulator UI just to get into position. With it, tasks can teleport.
 
 For `os.*` paths, `applyOsStatePatch()` routes the patch to the responsible Manager:
 
-- `patch.os.build` → `setBuildOverrides()` (writes to `__os_scenario_overrides__` localStorage key, not `os_state`).
+- `patch.os.build` → `setBuildOverrides()` (writes to the `os_overrides` device-session slot, not `os_state`).
 - `patch.os.telephony` → `setTelephonyOverrides()` (same scenario-override path).
 - `patch.os.settings.global.wifiEnabled` → `ConnectivityManager.setWifiEnabled()`, which honors the airplane-mode cascade (turning airplane on forces wifi/bt/cellular off automatically).
 - `patch.os.settings.system.volume*` → `AudioManager`, which clamps to 0–100 and syncs DND ↔ silentMode.
@@ -759,11 +753,11 @@ For group-based RL like GRPO, you need many parallel instances of the same initi
 
 ```js
 // Once, in the master process:
-window.__SIM__.setState(initialState, { deep: true, reload: true });
+await window.__SIM__.setState(initialState, { deep: true, reload: true });
 const snap = JSON.parse(JSON.stringify(window.__SIM__.getState()));
 
 // Then, in every parallel worker (each has its own browser tab):
-worker.__SIM__.setState(snap, { deep: true, reload: true });
+await worker.__SIM__.setState(snap, { deep: true, reload: true });
 ```
 
 The cost is ~10–50 ms per worker for a typical snapshot, dominated by JSON serialize/deserialize, not by the state shape itself. That's how MobileGym hits "256 parallel instances on a single server" — the snapshot fits in cache and `setState` is fast.
@@ -791,17 +785,17 @@ Anything outside this list is a side effect. List too few and innocent changes f
 
 ## Auto-discovery of state
 
-Apps don't explicitly register their store in a central registry file. The OS eagerly imports state modules so their top-level `createAppStore*` calls can self-register:
+Apps don't explicitly register their store in a central registry file. The OS eagerly imports state modules so their top-level `createDeviceAppStore` calls can self-register:
 
 ```ts
 import.meta.glob(['../apps/*/state.ts', '../system/*/state.ts'], { eager: true });
 ```
 
-`createAppStore(appId, ...)` and `createAppStoreWithActions(appId, ...)` register the store under `<appId>` and use that same id as the default localStorage key. `AppStateRegistry.getAllAppStates()` collects every registered store and emits the final `apps.<appId>` slice. Bare Zustand `create(...persist(...))` stores are not visible to snapshots unless wrapped by the MobileGym factory.
+`createDeviceAppStore(appId, ...)` registers the store under `<appId>` in `os/appStoreRegistry.ts` and uses it as the app id in the device session. `AppStateRegistry.getAllAppStates()` collects every registered store and emits the final `apps.<appId>` slice. Bare Zustand `create(...)` stores are not visible to snapshots unless registered via `createDeviceAppStore` / `os/appStoreRegistry.ts`.
 
 Two consequences:
 
-1. **The `createAppStore*` appId must equal `manifest.id`.** Mismatch and your store appears under the wrong snapshot key. The first argument is also the localStorage key — write the bare manifest id (`'wechat'`), not `'wechat-store'`, `'wechat-v2'`, or any other suffix.
+1. **The store's appId must equal `manifest.id`.** Mismatch and your store appears under the wrong snapshot key. It is also the device module's `appId` — write the bare manifest id (`'wechat'`), not `'wechat-store'`, `'wechat-v2'`, or any other suffix.
 2. **`registerStateAdapter`** is the escape hatch — use it when you want a custom selector for snapshot extraction (e.g. you have several stores and want to flatten them into one app slice, or you want to exclude part of the store from snapshots).
 
 ### `registerStateAdapter` rules
@@ -811,23 +805,19 @@ Two consequences:
 - Keep adapters cheap — `getState()` invokes them on every snapshot call. Avoid heavy computation; pre-compute results into store fields when possible.
 - If the adapter reads anything outside the store (refs into other modules, derived values from `loader.ts` caches), call `invalidateStateCache(appId)` whenever those external sources change. Otherwise stale results will be served from the snapshot cache.
 
-### Three app-store factories
-
-`os/createAppStore.ts` exports three factories — pick by lifetime:
+### App-store factory
 
 | Factory | Persistence | Use for |
 |---|---|---|
-| `createAppStore(appId, initial, options?)` | localStorage | Simple stores with no actions, or where you provide your own action layer. |
-| `createAppStoreWithActions(appId, initial, actions, options?)` | localStorage | The default. Auto-excludes functions and `_temp` from `partialize`. Auto-registers for snapshot. |
-| `createVolatileAppStore(appId, initial)` | in-memory only | Runtime caches and UI state that should reset on reload. Still registers for snapshot. |
+| `createDeviceAppStore(appId, initial, { localKeys, syncSetState? }, actions)` (`os/device/deviceStore.ts`) | device session | **All app state.** Put page-only UI scratch keys in `localKeys`. See [`device-server.md`](device-server.md). |
 
 ### How AppStateRegistry actually works
 
-`os/AppStateRegistry.ts` is now an 18-line shell. It does **not** maintain a parallel `persistentReaders` map; state lives in the Zustand store registry. `getAllAppStates()` walks the registry, runs each registered adapter, and returns the result. For apps that are installed (per `PackageManagerService`) but whose store hasn't loaded yet, `getAllAppStates` falls back to whole-object `JSON.parse(localStorage[manifest.id])` — there is no field-level fallback to `<APPNAME>_CONFIG`. New apps should rely on the store factory; the older reader pattern has been retired.
+`os/AppStateRegistry.ts` is a thin shell forwarding to `os/appStoreRegistry.ts`. It does **not** maintain a `persistentReaders` map or read `localStorage`: state lives in registered Zustand stores backed by the device server session. `getAllAppStates()` walks the registry, runs each registered adapter, and caches snapshots per store reference until mutated.
 
 ```ts
 // apps/Habits/state.ts (advanced — most apps don't need this)
-import { registerStateAdapter } from '@/os/createAppStore';
+import { registerStateAdapter } from '@/os/appStoreRegistry';
 
 registerStateAdapter('habits', (s) => {
   return { habits: s.habits, streak: s.streak };   // omits _temp, omits secondary stores

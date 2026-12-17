@@ -1,8 +1,10 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { useLocale } from '@/apps/Bilibili/locale';
 import type { BilibiliVideo } from '../../data';
-import { useRankings, useVideos } from '../../hooks/useData';
+import { useRankings } from '../../hooks/useData';
+import { LoadErrorView } from '../../components/LoadErrorView';
 import { useBilibiliGestures } from '../../hooks/useBilibiliGestures';
+import { routes } from '../../routes';
 
 const featuredRankingKeys = ['电影', '电视剧', '纪录片'] as const;
 const quickLinks = [
@@ -17,10 +19,8 @@ const quickLinks = [
 export const MovieTab: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
-  const { bindTap } = useBilibiliGestures();
-  const rankings = useRankings();
-  const videos = useVideos();
-  const videoById = useMemo(() => new Map(videos.map((video) => [video.id, video])), [videos]);
+  const { bindNav } = useBilibiliGestures();
+  const { rankings, videoById, error, retry } = useRankings(featuredRankingKeys);
   const bannerItems = featuredRankingKeys.map((key) => {
     const item = rankings[key]?.[0];
     const video = item ? videoById.get(item.id) : undefined;
@@ -33,13 +33,14 @@ export const MovieTab: React.FC = () => {
 
   return (
     <div className="pb-20">
+      {Boolean(error) && cards.length === 0 && <LoadErrorView compact onRetry={retry} />}
       <div className="w-full aspect-[16/9] bg-[#20242E] relative overflow-hidden">
         <div className="h-full flex overflow-x-auto snap-x snap-mandatory no-scrollbar">
           {bannerItems.map((item) => (
             <div
               key={item.id}
               className="relative h-full w-full flex-shrink-0 snap-center overflow-hidden"
-              {...bindTap('video.open', { params: { bvid: item.id } })}
+              {...bindNav(routes.video, { params: { bvid: item.id }, search: { tab: 'intro' } })}
             >
               {item.cover && (
                 <>
@@ -76,7 +77,7 @@ export const MovieTab: React.FC = () => {
           return (
             <div
               key={item.label}
-              {...(partition ? bindTap('home.movie.partition.open', { params: { label: partition } }) : {})}
+              {...(partition ? bindNav(routes.partitionsByLabel, { params: { label: partition } }) : {})}
               className={`px-4 py-2 bg-gray-100 rounded-lg text-sm text-gray-700 whitespace-nowrap ${
                 partition ? 'active:scale-95 transition-transform' : ''
               }`}
@@ -100,7 +101,7 @@ export const MovieTab: React.FC = () => {
             <div
               key={item.id}
               className="w-32 flex-shrink-0 flex flex-col gap-2 active:scale-95 transition-transform"
-              {...bindTap('video.open', { params: { bvid: item.id } })}
+              {...bindNav(routes.video, { params: { bvid: item.id }, search: { tab: 'intro' } })}
             >
               <div className="relative aspect-[2/3] rounded-lg overflow-hidden bg-gray-200">
                 {item.cover ? (

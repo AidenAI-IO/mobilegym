@@ -1,6 +1,7 @@
+import { routes } from '../routes';
 import { useEffect, useRef } from 'react';
 import { SCROLL_LAB_ITEMS } from '../data';
-import { useScrollLabGestures } from '../hooks/useScrollLabGestures';
+import { useNavGestures } from '@/os/navigation';
 import { useScrollLabStore } from '../state';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
@@ -29,7 +30,7 @@ function firstVisibleOrdinal(container: HTMLElement): number {
 export function ScrollLabListPage() {
   const s = useAppStrings(strings, stringsEn);
   const locale = useLocale() === 'en' ? 'en' : 'zh';
-  const { bindTap } = useScrollLabGestures();
+  const { bindNav } = useNavGestures();
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -83,7 +84,7 @@ export function ScrollLabListPage() {
               aria-label={title}
               data-scroll-lab-item={item.id}
               className={`w-full px-5 py-3 text-left border-b border-app-border active:bg-blue-50 ${rowClass[item.rowSize]}`}
-              {...bindTap<HTMLButtonElement>('scroll_lab.list.openItem', {
+              {...bindNav(routes.item, {
                 params: { itemId: item.id },
                 beforeTrigger: () => useScrollLabStore.getState().selectItem(item.id),
               })}

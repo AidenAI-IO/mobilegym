@@ -9,9 +9,11 @@ import { TrackMenuSheet } from '../components/TrackMenuSheet';
 import { AddToPlaylistSheet } from '../components/AddToPlaylistSheet';
 import type { SpotifyTrack } from '../types';
 import { localizeSpotifyText } from '../utils/localizeSpotifyText';
-import { loadArtistTracks } from '../data/loader';
+import { loadArtistTracksByName } from '../data/loader';
 import { inferLargeArtworkUrl } from '../utils/artwork';
 import { searchITunes } from '../utils/itunes';
+import { int, stream } from '../../../os/RandomService';
+import { routes } from '../routes';
 interface Track {
     id: string;
     title: string;
@@ -27,7 +29,7 @@ export const ArtistPage: React.FC = () => {
     const { name } = useParams<{ name: string }>();
     const locale = useLocale();
     const isEnglish = locale === 'en';
-    const { bindBack, bindTap, back } = useSpotifyGestures();
+    const { bindBack, bindTap, back, bindNav } = useSpotifyGestures();
     const s = useSpotifyStrings();
     const currentTrack = useSpotifyStore(s => s.currentTrack);
     const playTrack = useSpotifyStore(s => s.playTrack);
@@ -64,7 +66,7 @@ export const ArtistPage: React.FC = () => {
     const isLiked = (trackId: string, track?: { title: string; artist: string }) => likedSongIds.has(trackId, track);
 
     useEffect(() => {
-        const randomListeners = Math.floor(Math.random() * (5000000 - 1000000) + 1000000);
+        const randomListeners = int(stream(`spotify.artistListeners|${name ?? ''}`), 1000000, 5000000);
         setListeners(
             isEnglish
                 ? randomListeners.toLocaleString('en-US')
@@ -78,9 +80,8 @@ export const ArtistPage: React.FC = () => {
         const fetchData = async () => {
             setLoading(true);
             try {
-                // 先查本地离线数据，miss 才走 iTunes API
-                const offline = await loadArtistTracks().catch(() => null);
-                const offlineTracks = offline?.[name.toLowerCase()];
+                // 先查本地离线数据（DeviceServer artistTracks），miss 才走 iTunes API
+                const offlineTracks = await loadArtistTracksByName(name).catch(() => null);
                 if (offlineTracks) {
                     console.log(`[Spotify] ArtistPage: offline hit for "${name}" (${offlineTracks.length} tracks)`);
                 } else {
@@ -113,7 +114,7 @@ export const ArtistPage: React.FC = () => {
                     const mappedTracks = results.map((track: any) => {
                         // 离线数据已格式化，直接用；在线数据走原有映射
                         if (track._preformatted) {
-                            return { ...track._preformatted, playCount: Math.floor(Math.random() * 100000000 + 1000000).toLocaleString() };
+                            return { ...track._preformatted, playCount: int(stream(`spotify.playCount|${track._preformatted.id ?? track.trackId}`), 1000000, 101000000).toLocaleString() };
                         }
                         return {
                             id: String(track.trackId),
@@ -123,7 +124,7 @@ export const ArtistPage: React.FC = () => {
                             cover: track.artworkUrl100,
                             coverLarge: track.artworkUrl1000 || inferLargeArtworkUrl(track.artworkUrl100),
                             duration: fmt(track.trackTimeMillis ?? 0),
-                            playCount: Math.floor(Math.random() * 100000000 + 1000000).toLocaleString(),
+                            playCount: int(stream(`spotify.playCount|${track.trackId}`), 1000000, 101000000).toLocaleString(),
                         };
                     });
                     setTracks(mappedTracks);
@@ -317,10 +318,7 @@ export const ArtistPage: React.FC = () => {
 
                                 {/* Menu */}
                                 <button
-                                    {...bindTap('artist.trackMenu.open', {
-                                        params: { trackId: track.id, name: name ?? '' },
-                                        stopPropagation: true,
-                                    })}
+                                    {...bindNav(routes.artist, { params: { name: name ?? '' }, search: { sheet: 'track_menu', trackId: track.id }, stopPropagation: true })}
                                     className="p-2"
                                 >
                                     <IcMoreVertical size={24} className="text-gray-400" />
@@ -354,8 +352,8 @@ export const ArtistPage: React.FC = () => {
                             },
                         },
                     )}
-                    addToPlaylistProps={bindTap('artist.addPlaylist.open', { params: { trackId: menuTrack.id, name: name ?? '' }, stopPropagation: true })}
-                    createJamProps={bindTap('tab.premium')}
+                    addToPlaylistProps={bindNav(routes.artist, { params: { name: name ?? '' }, search: { sheet: 'add_playlist', trackId: menuTrack.id }, replace: true, stopPropagation: true })}
+                    createJamProps={bindNav(routes.premium, { replace: true })}
                     addToQueueProps={bindTap(
                         { kind: 'action', id: 'track.queue.add' },
                         {
@@ -367,8 +365,8 @@ export const ArtistPage: React.FC = () => {
                             },
                         },
                     )}
-                    goToAlbumProps={bindTap('playlist.open', { params: { id: String(menuTrack.id) } })}
-                    goToArtistProps={bindTap('artist.open', { params: { name: String(menuTrack.artist) } })}
+                    goToAlbumProps={bindNav(routes.playlist, { params: { id: String(menuTrack.id) } })}
+                    goToArtistProps={bindNav(routes.artist, { params: { name: String(menuTrack.artist) } })}
                 />
             )}
             {menuTrack && (

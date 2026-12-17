@@ -160,7 +160,7 @@ async def test_mobile_gym_reset_state_uses_reset_budget_and_reports_phase() -> N
 
 
 @pytest.mark.asyncio
-async def test_mobile_gym_reset_retry_uses_goto_without_reset_state(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mobile_gym_reset_retry_resets_device_after_goto(monkeypatch: pytest.MonkeyPatch) -> None:
     env = MobileGymEnv(url="http://localhost", verbose=False)
     reset_sim_calls = 0
     ready_calls = 0
@@ -178,7 +178,9 @@ async def test_mobile_gym_reset_retry_uses_goto_without_reset_state(monkeypatch:
     async def fake_reset_sim(*, timeout_ms):
         nonlocal reset_sim_calls
         reset_sim_calls += 1
-        raise RuntimeError("initial navigation failed")
+        if reset_sim_calls == 1:
+            raise RuntimeError("initial resetState failed")
+        assert page.goto_calls == 1
 
     async def fake_wait_ready(*, timeout_ms, app_ids):
         nonlocal ready_calls
@@ -193,7 +195,7 @@ async def test_mobile_gym_reset_retry_uses_goto_without_reset_state(monkeypatch:
 
     await env.reset(app_ids=[], timeout_ms=1000)
 
-    assert reset_sim_calls == 1
+    assert reset_sim_calls == 2
     assert page.goto_calls == 1
     assert ready_calls == 1
 

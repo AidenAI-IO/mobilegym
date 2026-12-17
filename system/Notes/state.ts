@@ -1,4 +1,5 @@
-import { createAppStoreWithActions, memoSelector } from '../../os/createAppStore';
+import { memoSelector } from '../../os/appStoreRegistry';
+import { createDeviceAppStore } from '../../os/device/deviceStore';
 import { NOTES_CONFIG } from './data';
 import * as TimeService from '../../os/TimeService';
 import type {
@@ -8,6 +9,7 @@ import type {
   NotesViewMode,
   NotesTodo,
 } from './types';
+import { base36, nextStream } from '../../os/RandomService';
 
 // ---- Helper functions ----
 
@@ -87,10 +89,13 @@ const initialState: NotesState = {
   settings: { ...(NOTES_CONFIG.settings as NotesSettings) },
 };
 
-export const useNotesStore = createAppStoreWithActions<NotesState, NotesActions>(
+// State lives in the device server session (device/stateOnly.ts); the actions
+// below run here as before and every write is saved there.
+export const useNotesStore = createDeviceAppStore<NotesState, NotesActions>(
   'notes',
   initialState,
-  (set, get) => ({
+  { localKeys: [], syncSetState: true },
+  (_device, set, get) => ({
     setSelectedFolderId: (folderId: string) => {
       const ok = get().folders.some(f => f.id === folderId);
       set({ selectedFolderId: ok ? folderId : NOTES_CONFIG.defaultFolderId });
@@ -99,7 +104,7 @@ export const useNotesStore = createAppStoreWithActions<NotesState, NotesActions>
     addFolder: (name: string) => {
       const trimmed = name.trim();
       const newFolder: NotesFolder = {
-        id: `xf_${Math.random().toString(36).slice(2, 10)}`,
+        id: `xf_${base36(nextStream('notes.folder'), 8)}`,
         name: trimmed || '新建文件夹',
         system: false,
       };
@@ -136,7 +141,7 @@ export const useNotesStore = createAppStoreWithActions<NotesState, NotesActions>
 
     addNote: (input?) => {
       const newNote: Note = {
-        id: Math.random().toString(36).slice(2, 10),
+        id: base36(nextStream('notes.note'), 8),
         title: input?.title ?? '',
         content: input?.content ?? '',
         updatedAt: TimeService.now(),
@@ -187,7 +192,7 @@ export const useNotesStore = createAppStoreWithActions<NotesState, NotesActions>
     addTodo: (text: string) => {
       const trimmed = text.trim();
       const newTodo: NotesTodo = {
-        id: Math.random().toString(36).slice(2, 10),
+        id: base36(nextStream('notes.todo'), 8),
         text: trimmed,
         completed: false,
         updatedAt: TimeService.now(),

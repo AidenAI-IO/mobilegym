@@ -1,4 +1,5 @@
-import { createVolatileAppStore } from '@/os/createAppStore';
+import { create } from 'zustand';
+import { registerAppStore } from '@/os/appStoreRegistry';
 import { SCROLL_LAB_DEFAULTS } from './data';
 
 interface ScrollLabState {
@@ -13,26 +14,21 @@ interface ScrollLabActions {
   recordScroll: (scrollTop: number, firstVisibleOrdinal: number) => void;
 }
 
-export const useScrollLabStore = createVolatileAppStore<ScrollLabState & ScrollLabActions>(
-  'scroll_lab',
-  {
-    selectedItemId: SCROLL_LAB_DEFAULTS.selectedItemId,
-    scrollTop: 0,
-    firstVisibleOrdinal: 1,
-    maxFirstVisibleOrdinal: 1,
-    selectItem: (itemId: string) => {
-      useScrollLabStore.setState({ selectedItemId: itemId });
-    },
-    recordScroll: (scrollTop: number, firstVisibleOrdinal: number) => {
-      const previous = useScrollLabStore.getState();
-      useScrollLabStore.setState({
-        scrollTop,
-        firstVisibleOrdinal,
-        // Monotonic high-water mark. A target at ordinal N stays tappable only
-        // while maxFirstVisibleOrdinal <= N, so this turns "scrolled past the
-        // target" into a judgeable, irreversible fact.
-        maxFirstVisibleOrdinal: Math.max(previous.maxFirstVisibleOrdinal, firstVisibleOrdinal),
-      });
-    },
-  },
-);
+// Scroll positions and judge evidence belong to this page only. Recording a
+// frame must not enqueue device writes during a fling.
+export const useScrollLabStore = create<ScrollLabState & ScrollLabActions>((set) => ({
+  selectedItemId: SCROLL_LAB_DEFAULTS.selectedItemId,
+  scrollTop: 0,
+  firstVisibleOrdinal: 1,
+  maxFirstVisibleOrdinal: 1,
+  selectItem: (itemId) => set({ selectedItemId: itemId }),
+  recordScroll: (scrollTop, firstVisibleOrdinal) => set((previous) => ({
+    scrollTop,
+    firstVisibleOrdinal,
+    maxFirstVisibleOrdinal: Math.max(previous.maxFirstVisibleOrdinal, firstVisibleOrdinal),
+  })),
+}));
+
+registerAppStore('scroll_lab', useScrollLabStore, () => {
+  useScrollLabStore.setState(useScrollLabStore.getInitialState(), true);
+});

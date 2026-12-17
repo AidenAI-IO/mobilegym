@@ -3,12 +3,14 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { IcNavBack, IcNavForward, IcSearch, IcClose, IcDelete, IcRefresh, IcEye, IcFlame, IcPlayCircle, IcHeart, IcMenu } from '../res/icons';
 const ChevronLeft = IcNavBack, ChevronRight = IcNavForward, Search = IcSearch, X = IcClose, Trash2 = IcDelete, RefreshCw = IcRefresh, Eye = IcEye, Flame = IcFlame, PlayCircle = IcPlayCircle, Heart = IcHeart, Menu = IcMenu;
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { useVideos, useAuthors, useRankings } from '../hooks/useData';
+import { useSearch } from '../hooks/useData';
+import { LoadErrorView } from '../components/LoadErrorView';
 import { useBilibiliStore } from '../state';
 import { useBilibiliGestures } from '../hooks/useBilibiliGestures';
 import { useVirtualList } from '../../../os/hooks/useVirtualList';
 import { useLocale } from '@/apps/Bilibili/locale';
 import { formatBilibiliSearchDate, formatBilibiliStat } from '../utils/localize';
+import { routes } from '../routes';
 // ----- Utils -----
 // ----- Utils -----
 const formatDuration = (d: any) => {
@@ -27,6 +29,26 @@ const formatDuration = (d: any) => {
         }
     }
     return d;
+};
+
+// Highlight every case-insensitive occurrence of the query as JSX. The query is
+// user input, so it must not become a RegExp ("C++" or "(" throws) or HTML.
+const renderHighlightedText = (text: string, query: string): React.ReactNode => {
+    if (!text || !query) return text;
+    const lowerText = text.toLowerCase();
+    const lowerQuery = query.toLowerCase();
+    let idx = lowerText.indexOf(lowerQuery);
+    if (idx === -1) return text;
+    const nodes: React.ReactNode[] = [];
+    let start = 0;
+    while (idx !== -1) {
+        if (idx > start) nodes.push(text.slice(start, idx));
+        nodes.push(<span key={idx} className="text-app-primary">{text.slice(idx, idx + query.length)}</span>);
+        start = idx + query.length;
+        idx = lowerText.indexOf(lowerQuery, start);
+    }
+    if (start < text.length) nodes.push(text.slice(start));
+    return nodes;
 };
 
 // ----- Icons -----
@@ -66,7 +88,7 @@ const DISCOVERY_ITEMS = [
 // ----- Helper Components -----
 
 const MediaResultItem: React.FC<{ item: any; type: 'anime' | 'movie' }> = ({ item, type }) => {
-    const { bindTap } = useBilibiliGestures();
+    const { bindTap, nav, bindNav } = useBilibiliGestures();
     const locale = useLocale();
     const toggleAnime = useBilibiliStore(s => s.toggleAnime);
     const toggleDrama = useBilibiliStore(s => s.toggleDrama);
@@ -104,7 +126,7 @@ const MediaResultItem: React.FC<{ item: any; type: 'anime' | 'movie' }> = ({ ite
 
     return (
         <div
-            {...bindTap('video.open', { params: { bvid: item.id } })}
+            {...bindNav(routes.video, { params: { bvid: item.id }, search: { tab: 'intro' } })}
             className="flex gap-3 px-4 py-3 border-b border-gray-100 bg-app-surface items-start"
         >
             <div className="relative w-[85px] aspect-[3/4] rounded-[4px] overflow-hidden shrink-0 bg-gray-100">
@@ -119,9 +141,9 @@ const MediaResultItem: React.FC<{ item: any; type: 'anime' | 'movie' }> = ({ ite
 
             <div className="flex-1 flex flex-col min-w-0 h-[113px] justify-between py-0.5">
                 <div>
-                    <h3 className="text-[14px] font-bold text-app-text leading-snug mb-1 line-clamp-2"
-                        dangerouslySetInnerHTML={{ __html: item.highlightedTitle || item.title }}
-                    />
+                    <h3 className="text-[14px] font-bold text-app-text leading-snug mb-1 line-clamp-2">
+                        {item.highlightedTitle ?? item.title}
+                    </h3>
                     <div className="text-[11px] text-app-text-muted leading-normal flex flex-col gap-0.5">
                         <div className="flex items-center gap-1">
                             <span className="border border-[#23C9ED] text-[#23C9ED] text-[9px] px-0.5 rounded-[2px] leading-none">{locale === 'en' ? 'Official' : '出品'}</span>
@@ -172,7 +194,7 @@ const MediaResultItem: React.FC<{ item: any; type: 'anime' | 'movie' }> = ({ ite
 };
 
 const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ user, videoById }) => {
-    const { bindTap } = useBilibiliGestures();
+    const { bindTap, nav, bindNav, bindBack, back } = useBilibiliGestures();
     const locale = useLocale();
     const toggleFollow = useBilibiliStore(s => s.toggleFollow);
     const biliUser = useBilibiliStore(s => s.user);
@@ -180,7 +202,9 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
         const mid = String(id);
         return (biliUser.followingList || []).some(u => String(u.mid) === mid);
     };
-    const [showMenu, setShowMenu] = useState(false);
+    // The followed user's menu lives in the URL (?sheet=userMenu&sheetMid=): system back closes it.
+    const menuParams = new URLSearchParams(useLocation().search);
+    const showMenu = menuParams.get('sheet') === 'userMenu' && menuParams.get('sheetMid') === String(user.mid);
 
     // Hydrate videos
     const recentVideos = (user.videos || []).slice(0, 3).map((v: any) => {
@@ -192,7 +216,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
         <div className="border-b border-gray-100 pb-4 mb-2 bg-app-surface relative">
             {/* User Header */}
             <div
-                {...bindTap('user.open', { params: { mid: user.mid } })}
+                {...bindNav(routes.user, { params: { mid: user.mid }, search: { tab: 'works' } })}
                 className="flex items-center justify-between p-4 active:bg-gray-50"
             >
                 <div className="flex items-center gap-3">
@@ -206,7 +230,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
                     </div>
                     <div>
                         <div className="flex items-center gap-1.5 mb-1">
-                            <span className="text-[17px] text-app-primary font-medium" dangerouslySetInnerHTML={{ __html: user.highlightedName || user.name }}></span>
+                            <span className="text-[17px] text-app-primary font-medium">{user.highlightedName ?? user.name}</span>
                             <span className={`text-[9px] px-1 rounded-[2px] border ${user.level >= 6 ? 'border-[#FF0000] text-[#FF0000]' : 'border-[#9499A0] text-app-text-muted'}`}>
                                 LV{user.level}
                             </span>
@@ -222,10 +246,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
 
                 {isFollowing(user.mid) ? (
                     <button
-                        {...bindTap(
-                            { kind: 'action', id: 'search.user.menu.open' },
-                            { stopPropagation: true, onTrigger: () => setShowMenu(true) },
-                        )}
+                        {...bindNav(routes.searchResults, { search: { sheet: 'userMenu', sheetMid: String(user.mid) }, keep: ['q', 'tab'], stopPropagation: true })}
                         className="h-8 w-[92px] rounded-full bg-[#E3E5E7] text-[#61666D] flex items-center justify-center gap-1 font-medium text-[13px] whitespace-nowrap leading-none active:bg-[#d0d3d6] transition-colors flex-none"
                     >
                         <Menu size={14} />
@@ -254,7 +275,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
                     {recentVideos.map((v: any) => (
                         <div
                             key={v.id}
-                            {...bindTap('video.open', { params: { bvid: v.id } })}
+                            {...bindNav(routes.video, { params: { bvid: v.id }, search: { tab: 'intro' } })}
                             className="flex flex-col gap-1.5"
                         >
                             <div className="relative w-full aspect-[16/10] rounded-md overflow-hidden bg-gray-100">
@@ -282,7 +303,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
 
             {/* View All */}
             <div
-                {...bindTap('user.open', { params: { mid: user.mid } })}
+                {...bindNav(routes.user, { params: { mid: user.mid }, search: { tab: 'works' } })}
                 className="flex items-center justify-center gap-1 text-[13px] text-app-text-muted mt-3 active:bg-gray-50 py-2"
             >
                 {locale === 'en' ? `View all ${user.videos?.length || 0} videos` : `查看全部${user.videos?.length || 0}个视频`}
@@ -294,14 +315,11 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
                 <div className="fixed inset-0 z-[100] flex flex-col justify-end text-base">
                     <div
                         className="absolute inset-0 bg-black/50"
-                        {...bindTap(
-                            { kind: 'action', id: 'search.user.menu.close' },
-                            { stopPropagation: true, onTrigger: () => setShowMenu(false) },
-                        )}
+                        {...bindBack({ stopPropagation: true })}
                     />
                     <div className="bg-app-surface rounded-t-xl z-20 overflow-hidden" onClick={(e) => e.stopPropagation()}>
-                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" onClick={() => setShowMenu(false)}>{locale === 'en' ? 'Add to special follows' : '加入特别关注'}</div>
-                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" onClick={() => setShowMenu(false)}>{locale === 'en' ? 'Set group' : '设置分组'}</div>
+                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" {...bindBack({ stopPropagation: true })}>{locale === 'en' ? 'Add to special follows' : '加入特别关注'}</div>
+                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" {...bindBack({ stopPropagation: true })}>{locale === 'en' ? 'Set group' : '设置分组'}</div>
                         <div
                             className="py-3.5 text-center text-app-primary border-b border-gray-100 active:bg-gray-50"
                             {...bindTap(
@@ -309,7 +327,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
                                 {
                                     onTrigger: () => {
                                         toggleFollow(String(user.mid));
-                                        setShowMenu(false);
+                                        back();
                                     },
                                 },
                             )}
@@ -317,7 +335,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
                             {locale === 'en' ? 'Unfollow' : '取消关注'}
                         </div>
                         <div className="h-1.5 bg-app-bg" />
-                        <div className="py-3.5 text-center text-app-text active:bg-gray-50" onClick={() => setShowMenu(false)}>{locale === 'en' ? 'Cancel' : '取消'}</div>
+                        <div className="py-3.5 text-center text-app-text active:bg-gray-50" {...bindBack({ stopPropagation: true })}>{locale === 'en' ? 'Cancel' : '取消'}</div>
                     </div>
                 </div>
             )}
@@ -326,7 +344,7 @@ const RichUserCard: React.FC<{ user: any; videoById: Map<string, any> }> = ({ us
 };
 
 const VideoResultItem: React.FC<{ video: any; authorByName: Map<string, any> }> = ({ video, authorByName }) => {
-    const { bindTap } = useBilibiliGestures();
+    const { bindTap, nav, bindNav } = useBilibiliGestures();
     const locale = useLocale();
 
     // Find author info if possible, otherwise use video.author
@@ -335,7 +353,7 @@ const VideoResultItem: React.FC<{ video: any; authorByName: Map<string, any> }> 
 
     return (
         <div
-            {...bindTap('video.open', { params: { bvid: video.id } })}
+            {...bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
             className="flex gap-3 py-3 border-b border-gray-100 active:bg-gray-50 px-4"
         >
             <div className="relative w-[140px] h-(--app-video-card-thumbnail-height) rounded-md overflow-hidden shrink-0">
@@ -345,7 +363,7 @@ const VideoResultItem: React.FC<{ video: any; authorByName: Map<string, any> }> 
                 </div>
             </div>
             <div className="flex-1 flex flex-col justify-between py-0.5">
-                <h3 className="text-[14px] text-app-text line-clamp-2 leading-snug" dangerouslySetInnerHTML={{ __html: video.highlightedTitle || video.title }}></h3>
+                <h3 className="text-[14px] text-app-text line-clamp-2 leading-snug">{video.highlightedTitle ?? video.title}</h3>
                 <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-1.5 text-[11px] text-app-text-muted">
                         {authorFace && <img referrerPolicy="no-referrer" src={authorFace} className="w-3.5 h-3.5 rounded-full" />}
@@ -363,7 +381,7 @@ const VideoResultItem: React.FC<{ video: any; authorByName: Map<string, any> }> 
 };
 
 const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
-    const { bindTap } = useBilibiliGestures();
+    const { bindTap, nav, bindNav, bindBack, back } = useBilibiliGestures();
     const locale = useLocale();
     const toggleFollow = useBilibiliStore(s => s.toggleFollow);
     const biliUser = useBilibiliStore(s => s.user);
@@ -371,11 +389,13 @@ const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
         const mid = String(id);
         return (biliUser.followingList || []).some(u => String(u.mid) === mid);
     };
-    const [showMenu, setShowMenu] = useState(false);
+    // The followed user's menu lives in the URL (?sheet=userMenu&sheetMid=): system back closes it.
+    const menuParams = new URLSearchParams(useLocation().search);
+    const showMenu = menuParams.get('sheet') === 'userMenu' && menuParams.get('sheetMid') === String(user.mid);
 
     return (
         <div
-            {...bindTap('user.open', { params: { mid: user.mid } })}
+            {...bindNav(routes.user, { params: { mid: user.mid }, search: { tab: 'works' } })}
             className="flex items-center justify-between py-4 border-b border-gray-100 px-4 active:bg-gray-50 relative"
         >
             <div className="flex items-center gap-3">
@@ -389,7 +409,7 @@ const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
                 </div>
                 <div className="flex flex-col gap-0.5">
                     <div className="flex items-center gap-1.5">
-                        <span className="text-[15px] text-app-text font-medium" dangerouslySetInnerHTML={{ __html: user.highlightedName || user.name }}></span>
+                        <span className="text-[15px] text-app-text font-medium">{user.highlightedName ?? user.name}</span>
                         <span className={`text-[9px] px-1 rounded-[2px] border ${user.level >= 6 ? 'border-[#FF0000] text-[#FF0000]' : 'border-[#9499A0] text-app-text-muted'}`}>
                             LV{user.level}
                         </span>
@@ -409,10 +429,7 @@ const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
 
             {isFollowing(user.mid) ? (
                 <button
-                    {...bindTap(
-                        { kind: 'action', id: 'search.user.menu.open' },
-                        { stopPropagation: true, onTrigger: () => setShowMenu(true) },
-                    )}
+                    {...bindNav(routes.searchResults, { search: { sheet: 'userMenu', sheetMid: String(user.mid) }, keep: ['q', 'tab'], stopPropagation: true })}
                     className="h-7 w-[86px] rounded-full bg-[#E3E5E7] text-[#61666D] flex items-center justify-center gap-1 font-medium text-[12px] whitespace-nowrap leading-none active:bg-[#d0d3d6] transition-colors flex-none"
                 >
                     <Menu size={12} />
@@ -439,14 +456,11 @@ const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
                 <div className="fixed inset-0 z-[100] flex flex-col justify-end text-base cursor-default">
                     <div
                         className="absolute inset-0 bg-black/50"
-                        {...bindTap(
-                            { kind: 'action', id: 'search.user.menu.close' },
-                            { stopPropagation: true, onTrigger: () => setShowMenu(false) },
-                        )}
+                        {...bindBack({ stopPropagation: true })}
                     />
                     <div className="bg-app-surface rounded-t-xl z-20 overflow-hidden" onClick={(e) => e.stopPropagation()}>
-                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" onClick={() => setShowMenu(false)}>{locale === 'en' ? 'Add to special follows' : '加入特别关注'}</div>
-                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" onClick={() => setShowMenu(false)}>{locale === 'en' ? 'Set group' : '设置分组'}</div>
+                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" {...bindBack({ stopPropagation: true })}>{locale === 'en' ? 'Add to special follows' : '加入特别关注'}</div>
+                        <div className="py-3.5 text-center text-app-text border-b border-gray-100 active:bg-gray-50" {...bindBack({ stopPropagation: true })}>{locale === 'en' ? 'Set group' : '设置分组'}</div>
                         <div
                             className="py-3.5 text-center text-app-primary border-b border-gray-100 active:bg-gray-50"
                             {...bindTap(
@@ -454,7 +468,7 @@ const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
                                 {
                                     onTrigger: () => {
                                         toggleFollow(String(user.mid));
-                                        setShowMenu(false);
+                                        back();
                                     },
                                 },
                             )}
@@ -462,7 +476,7 @@ const UserResultItem: React.FC<{ user: any }> = ({ user }) => {
                             {locale === 'en' ? 'Unfollow' : '取消关注'}
                         </div>
                         <div className="h-1.5 bg-app-bg" />
-                        <div className="py-3.5 text-center text-app-text active:bg-gray-50" onClick={() => setShowMenu(false)}>{locale === 'en' ? 'Cancel' : '取消'}</div>
+                        <div className="py-3.5 text-center text-app-text active:bg-gray-50" {...bindBack({ stopPropagation: true })}>{locale === 'en' ? 'Cancel' : '取消'}</div>
                     </div>
                 </div>
             )}
@@ -700,30 +714,27 @@ const ComprehensiveResultsPane: React.FC<{
 
 // ----- Page Component -----
 export const SearchPage: React.FC = () => {
-    const { bindBack, bindTap, go } = useBilibiliGestures();
+    const { bindBack, bindTap, nav, bindNav } = useBilibiliGestures();
     const { pathname } = useLocation();
     const locale = useLocale();
     const [searchParams] = useSearchParams();
-    const VIDEO_DATA = useVideos();
-    const AUTHOR_DATA = useAuthors();
-    const RANKING_DATA = useRankings();
-    const authorList = useMemo(() => Object.values(AUTHOR_DATA), [AUTHOR_DATA]);
-    const videoById = useMemo(() => new Map(VIDEO_DATA.map(video => [video.id, video])), [VIDEO_DATA]);
-    const authorByName = useMemo(() => {
-        const map = new Map<string, any>();
-        for (const author of authorList) {
-            if (!map.has(author.name)) {
-                map.set(author.name, author);
-            }
-        }
-        return map;
-    }, [authorList]);
 
     type SearchTabKey = 'comprehensive' | 'anime' | 'live' | 'user' | 'movie' | 'article';
     const isResultsPage = pathname === '/search/results';
+    // On the results page a new query replaces it and keeps the tab; elsewhere it opens results on 综合.
+    const bindSearchResults = (q: string, beforeTrigger: () => void) => isResultsPage
+        ? bindNav(routes.searchResults, { search: { q }, keep: ['tab'], replace: true, beforeTrigger })
+        : bindNav(routes.searchResults, { search: { tab: 'comprehensive', q }, beforeTrigger });
     const activeTab = (searchParams.get('tab') as SearchTabKey) || 'comprehensive';
 
     const committedQuery = searchParams.get('q') || '';
+    // 搜索在 device server 上对视频库执行；高亮留在页面
+    const { result: searchData, error: searchError, retry: retrySearch } = useSearch(isResultsPage ? committedQuery : '');
+    const videoById = useMemo(() => new Map(Object.entries(searchData?.videosById ?? {})), [searchData]);
+    const authorByName = useMemo(
+        () => new Map(Object.entries(searchData?.authorFaces ?? {}).map(([name, face]) => [name, { face }])),
+        [searchData],
+    );
     const isSearching = isResultsPage;
     const text = locale === 'en'
         ? {
@@ -775,71 +786,38 @@ export const SearchPage: React.FC = () => {
         const trimmed = q.trim();
         if (!trimmed) {
             if (isResultsPage) {
-                go('search.results.close');
+                nav.replace(routes.search);
             }
             return;
         }
         addSearchHistory(trimmed);
         if (isResultsPage) {
-            go('search.results.query.submit', { q: trimmed });
+            nav.replace(routes.searchResults, {}, { search: { q: trimmed }, keep: ['tab'] });
         } else {
-            go('search.results.open', { q: trimmed });
+            nav.push(routes.searchResults, {}, { search: { tab: 'comprehensive', q: trimmed } });
         }
     };
 
     // ----- Search Logic -----
     const searchResults = useMemo(() => {
-        if (!committedQuery) return { videos: [], users: [], animes: [], movies: [] };
-        const q = committedQuery.toLowerCase();
+        if (!committedQuery || !searchData) return { videos: [], users: [], animes: [], movies: [] };
 
-        const highlight = (text: string) => text.replace(new RegExp(committedQuery, 'gi'), match => `<span class="text-app-primary">${match}</span>`);
+        const highlight = (text: string) => renderHighlightedText(text, committedQuery);
 
-        // Search Videos
-        const videos = VIDEO_DATA.filter(v =>
-            (v.title ?? '').toLowerCase().includes(q) ||
-            v.author?.toLowerCase().includes(q)
-        ).map(v => ({
+        // 匹配（视频标题/作者、用户名、番剧/影视榜单标题）由 server 完成，这里只加高亮
+        const videos = searchData.videos.map(v => ({
             ...v,
             highlightedTitle: highlight(v.title ?? '')
         }));
-
-        // Search Users
-        const users = authorList.filter(u =>
-            u.name.toLowerCase().includes(q)
-        ).map(u => ({
+        const users = searchData.users.map(u => ({
             ...u,
             highlightedName: highlight(u.name)
         }));
-
-        // Search Anime (番剧, 国创)
-        const animeSource = [
-            ...(RANKING_DATA['番剧'] || []),
-            ...(RANKING_DATA['国创'] || [])
-        ];
-        const animes = animeSource.filter(v =>
-            v.title?.toLowerCase().includes(q)
-        ).map(v => {
-            const hydration = videoById.get(v.id);
-            const fullItem = { ...v, ...(hydration || {}), highlightedTitle: highlight(v.title || '') };
-            return fullItem;
-        });
-
-        // Search Movie (电影, 电视剧, 纪录片)
-        const movieSource = [
-            ...(RANKING_DATA['电影'] || []),
-            ...(RANKING_DATA['电视剧'] || []),
-            ...(RANKING_DATA['纪录片'] || [])
-        ];
-        const movies = movieSource.filter(v =>
-            v.title?.toLowerCase().includes(q)
-        ).map(v => {
-            const hydration = videoById.get(v.id);
-            const fullItem = { ...v, ...(hydration || {}), highlightedTitle: highlight(v.title || '') };
-            return fullItem;
-        });
+        const animes = searchData.animes.map(v => ({ ...v, highlightedTitle: highlight(v.title || '') }));
+        const movies = searchData.movies.map(v => ({ ...v, highlightedTitle: highlight(v.title || '') }));
 
         return { videos, users, animes, movies };
-    }, [committedQuery, VIDEO_DATA, authorList, videoById, RANKING_DATA]);
+    }, [committedQuery, searchData]);
 
     // ----- Renders -----
 
@@ -861,7 +839,7 @@ export const SearchPage: React.FC = () => {
                 {draftQuery && (
                     <button
                         {...(isResultsPage
-                            ? bindTap('search.results.close', { beforeTrigger: () => setDraftQuery('') })
+                            ? bindNav(routes.search, { replace: true, beforeTrigger: () => setDraftQuery('') })
                             : { onClick: () => setDraftQuery('') })}
                     >
                         <X size={16} className="text-app-text-muted bg-[#C0C4CC] rounded-full p-0.5 text-white" />
@@ -871,11 +849,8 @@ export const SearchPage: React.FC = () => {
             <button
                 className="text-[15px] text-app-primary font-medium"
                 {...(draftQuery.trim()
-                    ? bindTap(isResultsPage ? 'search.results.query.submit' : 'search.results.open', {
-                        params: { q: draftQuery.trim() },
-                        beforeTrigger: () => addSearchHistory(draftQuery.trim()),
-                    })
-                    : (isResultsPage ? bindTap('search.results.close') : { onClick: () => {} }))}
+                    ? bindSearchResults(draftQuery.trim(), () => addSearchHistory(draftQuery.trim()))
+                    : (isResultsPage ? bindNav(routes.search, { replace: true }) : { onClick: () => {} }))}
             >
                 {text.search}
             </button>
@@ -895,13 +870,10 @@ export const SearchPage: React.FC = () => {
                         <div
                             key={idx}
                             className="flex items-center gap-2 truncate"
-                            {...bindTap(isResultsPage ? 'search.results.query.submit' : 'search.results.open', {
-                                params: { q: item.query },
-                                beforeTrigger: () => {
+                            {...bindSearchResults(item.query, () => {
                                     setDraftQuery(item.query);
                                     addSearchHistory(item.query);
-                                },
-                            })}
+                                })}
                         >
                             <span className={`text-[13px] ${idx < 3 ? 'font-bold' : ''} w-4 text-center ${idx === 0 ? 'text-[#FED152]' : idx === 1 ? 'text-[#C0C4CC]' : idx === 2 ? 'text-[#ECA575]' : 'text-app-text-muted'}`}>
                                 {idx + 1}
@@ -920,19 +892,16 @@ export const SearchPage: React.FC = () => {
                 <div className="mt-8 px-4">
                     <div className="flex justify-between items-center mb-3">
                         <h2 className="text-[14px] font-bold text-app-text">{text.history}</h2>
-                        <Trash2 size={16} className="text-app-text-muted" onClick={clearSearchHistory} />
+                        <Trash2 size={16} className="text-app-text-muted" onClick={() => clearSearchHistory()} />
                     </div>
                     <div className="flex flex-wrap gap-2">
                         {searchHistory.map((h, i) => (
                             <span
                                 key={i}
-                                {...bindTap(isResultsPage ? 'search.results.query.submit' : 'search.results.open', {
-                                    params: { q: h },
-                                    beforeTrigger: () => {
+                                {...bindSearchResults(h, () => {
                                         setDraftQuery(h);
                                         addSearchHistory(h);
-                                    },
-                                })}
+                                    })}
                                 className="bg-[#F6F7F8] text-app-text text-[13px] px-3 py-1.5 rounded-[4px] max-w-full truncate"
                             >
                                 {h}
@@ -956,13 +925,10 @@ export const SearchPage: React.FC = () => {
                         <div
                             key={i}
                             className="bg-[#F6F7F8] p-2 rounded-[4px] flex flex-col justify-center"
-                            {...bindTap(isResultsPage ? 'search.results.query.submit' : 'search.results.open', {
-                                params: { q: item.query },
-                                beforeTrigger: () => {
+                            {...bindSearchResults(item.query, () => {
                                     setDraftQuery(item.query);
                                     addSearchHistory(item.query);
-                                },
-                            })}
+                                })}
                         >
                             <div className="text-[13px] text-app-text truncate">{locale === 'en' ? item.titleEn : item.titleZh}</div>
                             {(locale === 'en' ? item.infoEn : item.infoZh) && <div className="text-[11px] text-app-text-muted mt-0.5 truncate">{locale === 'en' ? item.infoEn : item.infoZh}</div>}
@@ -990,7 +956,7 @@ export const SearchPage: React.FC = () => {
                         key={tab.id}
                         {...(activeTab === tab.id
                             ? {}
-                            : bindTap('search.results.tab.switch', { params: { tab: tab.id } }))}
+                            : bindNav(routes.searchResults, { search: { tab: tab.id as (typeof routes.searchResults.search.tab)[number] }, keep: ['q'], replace: true }))}
                         className={`px-4 py-2.5 text-[14px] whitespace-nowrap relative transition-colors ${activeTab === tab.id ? 'text-app-primary font-bold' : 'text-[#61666D]'}`}
                     >
                         {tab.label}
@@ -1002,6 +968,14 @@ export const SearchPage: React.FC = () => {
     };
 
     const renderResults = () => {
+        if (committedQuery && !searchData && searchError) {
+            return <LoadErrorView onRetry={retrySearch} className="flex-1 bg-app-surface" />;
+        }
+        // 结果未到时留白，不先闪"没有找到"
+        if (committedQuery && !searchData) {
+            return <div className="flex-1 bg-app-surface" />;
+        }
+
         if (activeTab === 'anime') {
             return <AnimeResultsPane key={activeTab} items={searchResults.animes} />;
         }

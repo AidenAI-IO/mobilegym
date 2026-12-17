@@ -17,7 +17,7 @@ import asyncio
 import math
 import os
 from enum import Enum
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from bench_env.logger import get_logger
 
@@ -56,9 +56,13 @@ class EnvPool:
         proxy: str | None = None,
         coord_space: str = "norm_0_1000",
         delay_after_action: float = 0.8,
+        settle: str = "fixed",
+        env_seed: int | None = None,
+        sim_time: Any = None,
         viewport_size: tuple[int, int] = (360, 800),
         physical_size: tuple[int, int] = (1080, 2400),
         device_scale_factor: float = 3,
+        capture_screenshots: bool = True,
         verbose: bool = True,
     ):
         self.url = url
@@ -69,9 +73,13 @@ class EnvPool:
         self.proxy = proxy
         self.coord_space = coord_space
         self.delay_after_action = delay_after_action
+        self.settle = settle
+        self.env_seed = env_seed
+        self.sim_time = sim_time
         self.viewport_size = viewport_size
         self.physical_size = physical_size
         self.device_scale_factor = device_scale_factor
+        self.capture_screenshots = capture_screenshots
         self.verbose = verbose
         
         self._pw = None
@@ -110,6 +118,10 @@ class EnvPool:
             "proxy": self.proxy,
             "coord_space": self.coord_space,
             "delay_after_action": self.delay_after_action,
+            "settle": self.settle,
+            "env_seed": self.env_seed,
+            "sim_time": self.sim_time,
+            "capture_screenshots": self.capture_screenshots,
             "verbose": self.verbose,
         }
 

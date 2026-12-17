@@ -2,20 +2,19 @@ import React, { useEffect, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useLocale } from '@/os/locale';
 import { useAppStrings } from '@/os/useAppStrings';
-import { useAppNavigate } from '../navigation';
 import { PHONE_SETTINGS_PAGES } from '../data/phoneSettingsPages.generated';
 import { useContactsGestures } from '../hooks/useContactsGestures';
 import { IcNavBack, IcNavForward } from '../res/icons';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
 import { getPhoneSettingsPageTitle } from '../utils/localizedText';
+import { routes } from '../routes';
 
 export const PhoneSettingsHomePage: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
-  const { bindBack, bindTap } = useContactsGestures();
+  const { bindBack, bindNav, nav } = useContactsGestures();
   const location = useLocation();
-  const { go } = useAppNavigate();
   const s = useAppStrings(strings, stringsEn);
 
   const mode: 'calls' | 'contacts' = location.pathname.includes('/settings/contacts') ? 'contacts' : 'calls';
@@ -30,33 +29,9 @@ export const PhoneSettingsHomePage: React.FC = () => {
 
   useEffect(() => {
     if (PHONE_SETTINGS_PAGES[rootPageId]) {
-      go('settings.page.open', { pageId: rootPageId }, { mode: 'replace' });
+      nav.replace(routes.settingsPage, { pageId: rootPageId });
     }
-  }, [go, rootPageId]);
-
-  if (PHONE_SETTINGS_PAGES[rootPageId]) {
-    return (
-      <div className="h-full bg-app-bg flex flex-col">
-        <div className="sticky top-0 z-20 bg-app-bg">
-          <div className="h-10" />
-          <div className="flex items-center h-12 px-3">
-            <button
-              type="button"
-              aria-label={isEnglish ? 'Back' : '返回'}
-              {...bindBack<HTMLButtonElement>({ stopPropagation: true })}
-              className="w-10 h-10 flex items-center justify-center rounded-full active:bg-black/5"
-            >
-              <IcNavBack size={24} className="text-app-text" />
-            </button>
-            <div className="flex-1 text-center text-[16px] font-semibold text-app-text">{title}</div>
-            <div className="w-10" />
-          </div>
-        </div>
-
-        <div className="px-6 py-10 text-[13px] text-gray-400">{s.settings_opening}</div>
-      </div>
-    );
-  }
+  }, [nav, rootPageId]);
 
   const pageIds = useMemo(() => {
     const extracted = Object.keys(PHONE_SETTINGS_PAGES);
@@ -84,6 +59,30 @@ export const PhoneSettingsHomePage: React.FC = () => {
     return pageIds.filter((id) => id.startsWith('preference_dial_pad_touch_tone') || id.startsWith('preference_privacy_'));
   }, [mode, pageIds]);
 
+  if (PHONE_SETTINGS_PAGES[rootPageId]) {
+    return (
+      <div className="h-full bg-app-bg flex flex-col">
+        <div className="sticky top-0 z-20 bg-app-bg">
+          <div className="h-10" />
+          <div className="flex items-center h-12 px-3">
+            <button
+              type="button"
+              aria-label={isEnglish ? 'Back' : '返回'}
+              {...bindBack<HTMLButtonElement>({ stopPropagation: true })}
+              className="w-10 h-10 flex items-center justify-center rounded-full active:bg-black/5"
+            >
+              <IcNavBack size={24} className="text-app-text" />
+            </button>
+            <div className="flex-1 text-center text-[16px] font-semibold text-app-text">{title}</div>
+            <div className="w-10" />
+          </div>
+        </div>
+
+        <div className="px-6 py-10 text-[13px] text-gray-400">{s.settings_opening}</div>
+      </div>
+    );
+  }
+
   return (
     <div className="h-full bg-app-bg flex flex-col">
       <div className="sticky top-0 z-20 bg-app-bg">
@@ -109,7 +108,7 @@ export const PhoneSettingsHomePage: React.FC = () => {
               <React.Fragment key={id}>
                 <button
                   type="button"
-                  {...bindTap('settings.page.open', { params: { pageId: id } })}
+                  {...bindNav(routes.settingsPage, { params: { pageId: id } })}
                   className="w-full px-4 py-4 flex items-center justify-between text-left active:bg-black/5"
                 >
                   <span className="text-[15px] text-app-text">

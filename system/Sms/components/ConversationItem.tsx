@@ -5,21 +5,14 @@ interface ConversationItemProps {
     conversation: Conversation;
     /** Derived from latest message — not stored on Conversation */
     preview: string;
-    onClick?: () => void;
-    onPointerDown?: () => void;
-    onPointerUp?: () => void;
-    onPointerCancel?: () => void;
-    onPointerLeave?: () => void;
+    /** Tap binding that opens the conversation (bindNav). */
+    bind?: React.HTMLAttributes<HTMLElement>;
 }
 
 export const ConversationItem: React.FC<ConversationItemProps> = ({
     conversation,
     preview,
-    onClick,
-    onPointerDown,
-    onPointerUp,
-    onPointerCancel,
-    onPointerLeave,
+    bind,
 }) => {
     const {
         sender,
@@ -34,11 +27,7 @@ export const ConversationItem: React.FC<ConversationItemProps> = ({
     return (
         <div
             className="flex items-start px-5 py-3.5 active:bg-gray-50"
-            onClick={onClick}
-            onPointerDown={onPointerDown}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerCancel}
-            onPointerLeave={onPointerLeave}
+            {...bind}
         >
             {/* Unread indicator */}
             <div className="w-5 flex-shrink-0 flex items-center justify-center pt-4">

@@ -1,0 +1,7 @@
+@font-face {
+  font-family: NativeChromeDigits;
+  src: url('./assets/default/status-bar-digits.woff2') format('woff2');
+  font-weight: 150 700;
+  font-style: normal;
+  font-display: swap;
+}

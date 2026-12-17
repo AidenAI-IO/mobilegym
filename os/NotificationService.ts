@@ -6,6 +6,7 @@ import BroadcastBus, {
 import { createVolatileOsStore } from './createOsStore';
 import { routeGetPreference } from './managers/registry';
 import * as TimeService from './TimeService';
+import { base36, nextStream } from './RandomService';
 
 type PushListener = (item: OSNotification) => void;
 
@@ -17,13 +18,7 @@ function nowMs(): number {
 }
 
 function genId(): string {
-  try {
-    const c: any = (globalThis as any).crypto;
-    if (c && typeof c.randomUUID === 'function') return c.randomUUID();
-  } catch {
-    // ignore
-  }
-  return `n_${nowMs()}_${Math.random().toString(16).slice(2)}`;
+  return `n_${nowMs()}_${base36(nextStream('os.notification'), 8)}`;
 }
 
 function normalizeItem(input: Partial<OSNotification> & Pick<OSNotification, 'title'>): OSNotification {
@@ -45,6 +40,7 @@ function normalizeItem(input: Partial<OSNotification> & Pick<OSNotification, 'ti
   return {
     id: typeof input.id === 'string' && input.id ? input.id : genId(),
     appId,
+    smallIcon: typeof input.smallIcon === 'string' ? input.smallIcon.trim() || undefined : undefined,
     title: String(input.title ?? ''),
     body,
     timestamp,
@@ -77,7 +73,10 @@ const base = createVolatileOsStore<OSNotificationSnapshot>('notifications', {
 });
 
 function setItems(items: OSNotification[]) {
-  base.setState(computeSnapshot(items), true);
+  const snapshot = computeSnapshot(items);
+  const overflow = base.getState().statusBarOverflow;
+  if (overflow !== undefined) snapshot.statusBarOverflow = snapshot.unreadCount > 0 && overflow;
+  base.setState(snapshot, true);
 }
 
 function emitPush(item: OSNotification) {
@@ -92,6 +91,10 @@ function emitPush(item: OSNotification) {
 
 export const NotificationService = {
   getState: base.getState,
+
+  setStatusBarOverflowHint(value: boolean): void {
+    base.setState({ statusBarOverflow: value });
+  },
 
   subscribe(listener: (state: OSNotificationSnapshot) => void): () => void {
     listener(base.getState());
@@ -149,7 +152,7 @@ export const NotificationService = {
 
   clearAll(): void {
     const prev = base.getState().items;
-    if (prev.length === 0) return;
+    if (prev.length === 0 && !base.getState().statusBarOverflow) return;
     setItems([]);
     for (const it of prev) {
       BroadcastBus.sendBroadcast({

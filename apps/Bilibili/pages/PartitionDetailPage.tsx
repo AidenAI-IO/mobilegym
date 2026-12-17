@@ -4,12 +4,14 @@ import { useLocale } from '@/apps/Bilibili/locale';
 import { useVirtualList } from '../../../os/hooks/useVirtualList';
 import type { BilibiliVideo } from '../data';
 import { useBilibiliGestures } from '../hooks/useBilibiliGestures';
-import { useVideos } from '../hooks/useData';
+import { usePartitionVideos } from '../hooks/useData';
+import { LoadErrorView } from '../components/LoadErrorView';
 import { BilibiliDanmakuIcon, IcMonitorPlay, IcNavBack } from '../res/icons';
 import {
   formatBilibiliDuration,
   formatBilibiliStat,
 } from '../utils/localizeBilibiliText';
+import { routes } from '../routes';
 
 const ChevronLeft = IcNavBack;
 const MonitorPlay = IcMonitorPlay;
@@ -45,14 +47,14 @@ function getPartitionGroup(label: string) {
 
 const VideoCard: React.FC<{ video: BilibiliVideo; isEnglish: boolean }> = ({ video, isEnglish }) => {
   const coverSrc = typeof video.cover === 'string' && !video.cover.startsWith('#') ? video.cover : '';
-  const { bindTap } = useBilibiliGestures();
+  const { bindNav } = useBilibiliGestures();
   const locale = useLocale();
 
   return (
     <div
       className="bg-app-surface rounded-lg overflow-hidden shadow-sm flex flex-col h-full active:scale-95"
       style={{ transition: 'transform var(--app-duration-quick) var(--app-easing-standard)' }}
-      {...bindTap('video.open', { params: { bvid: video.id } })}
+      {...bindNav(routes.video, { params: { bvid: video.id }, search: { tab: 'intro' } })}
     >
       <div className="relative aspect-video bg-gray-200">
         {coverSrc ? (
@@ -107,22 +109,15 @@ export const PartitionDetailPage: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
   const { label } = useParams<{ label: string }>();
-  const { bindBack } = useBilibiliGestures();
-  const videos = useVideos();
+  const { bindBack, bindNav } = useBilibiliGestures();
 
   const normalizedLabel = label ? decodeURIComponent(label) : '';
   const partitionGroup = useMemo(() => getPartitionGroup(normalizedLabel), [normalizedLabel]);
-
-  const filteredVideos = useMemo(() => {
-    if (!normalizedLabel) return [];
-
-    const targetNames = partitionGroup ? partitionGroup.aliases : [normalizedLabel];
-    return videos.filter((video) => {
-      if (video.partition && targetNames.includes(video.partition)) return true;
-      if (targetNames.some((name) => video.partition?.includes(name))) return true;
-      return video.desc === normalizedLabel || video.partition === normalizedLabel;
-    });
-  }, [normalizedLabel, partitionGroup, videos]);
+  const targetNames = useMemo(
+    () => (partitionGroup ? [...partitionGroup.aliases] : [normalizedLabel]),
+    [partitionGroup, normalizedLabel],
+  );
+  const { videos: filteredVideos, loading, error, retry } = usePartitionVideos(normalizedLabel, targetNames);
 
   const videoRows = useMemo(() => {
     const rows: BilibiliVideo[][] = [];
@@ -165,7 +160,9 @@ export const PartitionDetailPage: React.FC = () => {
         data-scroll-container="main"
         data-scroll-direction="vertical"
       >
-        {filteredVideos.length === 0 ? (
+        {loading ? null : error && filteredVideos.length === 0 ? (
+          <LoadErrorView onRetry={retry} />
+        ) : filteredVideos.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-400 mt-20">
             <p>{isEnglish ? 'No related videos yet' : '暂无相关视频'}</p>
           </div>

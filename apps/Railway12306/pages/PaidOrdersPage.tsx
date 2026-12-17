@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { IcNavBack } from '../res/icons';
 import { useRailwayGestures } from '../hooks/useRailwayGestures';
@@ -9,6 +9,7 @@ import { parseToTimestamp, now as timeNow, fromTimestamp } from '../../../os/Tim
 import { getOrderPassengerNames } from '../types';
 import { useLocale } from '../../../os/locale';
 import { RefundNoticeDialog } from '../components/RefundNoticeDialog';
+import { routes } from '../routes';
 
 function formatWeekday(dateStr: string, isEnglish: boolean): string {
   const timestamp = parseToTimestamp(`${dateStr}T00:00:00`);
@@ -19,14 +20,14 @@ function formatWeekday(dateStr: string, isEnglish: boolean): string {
 }
 
 export const PaidOrdersPage: React.FC = () => {
-  const { bindBack, bindTap } = useRailwayGestures();
+  const { bindBack, bindNav } = useRailwayGestures();
   const location = useLocation();
   const orders = useRailwayStore(s => s.orders);
-  const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
   const s = useRailwayStrings();
   const isEnglish = useLocale() === 'en';
   const searchParams = new URLSearchParams(location.search);
   const refundDialogOrderId = searchParams.get('dialog') === 'refundNotice' ? searchParams.get('id') : null;
+  const activeTab = searchParams.get('tab') === 'history' ? 'history' : 'pending';
 
   const completedOrders = useMemo(
     () => orders.filter(o => o.status === 'completed' || o.status === 'cancelled'),
@@ -71,8 +72,8 @@ export const PaidOrdersPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-full bg-[#f6f8fa] flex flex-col relative pb-20" data-status-bar-foreground="light">
-      <div className="bg-app-primary pt-10 pb-0 px-4 sticky top-0 z-20">
+    <div className="h-full bg-[#f6f8fa] flex flex-col relative" data-status-bar-foreground="light">
+      <div className="bg-app-primary pt-10 pb-0 px-4 shrink-0 z-20">
         <div className="flex items-center relative pb-3 gap-3">
           <button className="absolute left-0 w-10 text-left" {...bindBack<HTMLButtonElement>()}>
             <IcNavBack size={24} className="text-white" />
@@ -84,14 +85,14 @@ export const PaidOrdersPage: React.FC = () => {
         <div className="flex gap-6 px-4">
           <button
             className={`pb-2 text-[15px] relative ${activeTab === 'pending' ? 'text-white font-medium' : 'text-white/70'}`}
-            onClick={() => setActiveTab('pending')}
+            {...bindNav(routes.paidOrders, { search: { tab: 'pending' }, replace: true })}
           >
             {s.paid_orders_tab_upcoming}
             {activeTab === 'pending' && <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-full h-[3px] bg-white rounded-t-sm" />}
           </button>
           <button
             className={`pb-2 text-[15px] relative ${activeTab === 'history' ? 'text-white font-medium' : 'text-white/70'}`}
-            onClick={() => setActiveTab('history')}
+            {...bindNav(routes.paidOrders, { search: { tab: 'history' }, replace: true })}
           >
             {s.paid_orders_tab_history}
             {activeTab === 'history' && <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-full h-[3px] bg-white rounded-t-sm" />}
@@ -99,6 +100,11 @@ export const PaidOrdersPage: React.FC = () => {
         </div>
       </div>
 
+      <div
+        className="flex-1 overflow-y-auto no-scrollbar"
+        data-scroll-container="main"
+        data-scroll-direction="vertical"
+      >
       <div className="bg-[#FFF6ED] px-4 py-2 flex items-start justify-between gap-3">
         <span className="text-[13px] text-[#E77833] flex items-center gap-1 leading-tight">
           <span className="text-base leading-none">🙂</span>
@@ -141,7 +147,7 @@ export const PaidOrdersPage: React.FC = () => {
                     <div
                       key={order.id}
                       className="mx-3 mb-3 rounded-[8px] bg-white overflow-hidden shadow-[0_2px_8px_rgba(0,0,0,0.02)] active:opacity-60 transition-opacity"
-                      {...bindTap('paidOrders.orderDetail', { params: { id: order.id } })}
+                      {...bindNav(routes.orderDetail, { search: { id: order.id } })}
                     >
                       <div className={`px-4 py-3 border-b border-[#F5F5F5] flex items-center text-[15px] font-medium ${isCancelled ? 'text-[#999]' : 'text-[#333]'}`}>
                         <span className={`text-[15px] mr-1.5 flex items-center ${isCancelled ? 'grayscale opacity-60' : ''}`}>🚄</span>
@@ -191,8 +197,10 @@ export const PaidOrdersPage: React.FC = () => {
           </div>
         </div>
       )}
+      </div>
 
-      <div className="fixed bottom-0 left-0 right-0 px-4 pb-6 pt-2 z-10">
+      {/* Bottom banner stays in flow: fixed positioning drifts under designViewportWidth zoom */}
+      <div className="shrink-0 px-4 pb-6 pt-2">
         <div className="bg-gradient-to-r from-[#FFF5E6] to-[#FF8D42] rounded-[10px] p-0.5 shadow-md">
           <div className="bg-white rounded-[9px] w-full h-[52px] flex items-center justify-between px-3 relative overflow-hidden">
             <div className="absolute right-1 top-1 text-gray-400 text-[10px] z-10 leading-none p-1">✕</div>
@@ -217,9 +225,7 @@ export const PaidOrdersPage: React.FC = () => {
           cancelLabel={s.action_cancel}
           confirmLabel={s.action_confirm}
           cancelProps={bindBack<HTMLButtonElement>()}
-          confirmProps={bindTap<HTMLButtonElement>('paidOrders.refundConfirm', {
-            params: { id: refundDialogOrderId },
-          })}
+          confirmProps={bindNav(routes.refundConfirm, { search: { id: refundDialogOrderId }, replace: true })}
         />
       )}
     </div>

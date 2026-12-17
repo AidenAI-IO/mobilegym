@@ -1,18 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IcAperture, IcMusic, IcUsers } from '../res/icons';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useSpotifyStore } from '../state';
 import { useShallow } from 'zustand/react/shallow';
 import { useSpotifyGestures } from '../hooks/useSpotifyGestures';
+import { useSubmitOnce } from '../../../os/hooks/useSubmitOnce';
 import { useSpotifyStrings } from '../hooks/useSpotifyStrings';
+import { routes } from '../routes';
 
 export const CreatePage: React.FC = () => {
   const { customPlaylists } = useSpotifyStore(useShallow(s => ({ customPlaylists: s.customPlaylists })));
   const createPlaylist = useSpotifyStore(s => s.createPlaylist);
   const pendingTrack = useSpotifyStore(s => s.pendingPlaylistTrack);
-  const { bindTap, bindBack, back, go } = useSpotifyGestures();
+  const submitOnce = useSubmitOnce();
+  const { bindTap, bindBack, back, nav, bindNav } = useSpotifyGestures();
   const s = useSpotifyStrings();
   const [searchParams] = useSearchParams();
+  const dismissSheet: string | undefined = useLocation().state?.dismissSheet;
 
   const view = searchParams.get('view') ?? 'menu';
   const source = searchParams.get('source'); // 'library' or null
@@ -44,12 +48,21 @@ export const CreatePage: React.FC = () => {
       return;
     }
 
-    const newPlaylist = createPlaylist(name, pendingTrack);
+    // The pending track is consumed now, so a slow request cannot clear a newer one.
     if (pendingTrack) {
       useSpotifyStore.setState({ pendingPlaylistTrack: null });
     }
-
-    go('playlist.open', { id: newPlaylist.id }, { mode: 'replace' });
+    let newPlaylistId: string | null = null;
+    void submitOnce(async () => {
+      newPlaylistId = (await createPlaylist(name, pendingTrack))?.id ?? null;
+    }, () => {
+      if (!newPlaylistId) return;
+      if (dismissSheet) {
+        nav.push(routes.playlist, { id: newPlaylistId }, { popTo: dismissSheet, popToInclusive: true });
+      } else {
+        nav.replace(routes.playlist, { id: newPlaylistId });
+      }
+    });
   };
 
   // ── Drag-to-dismiss (menu view only, but hooks must run every render) ──
@@ -170,7 +183,7 @@ export const CreatePage: React.FC = () => {
 
         <div className="space-y-7">
           <button
-            {...bindTap('create.naming.open')}
+            {...bindNav(routes.create, { search: { view: 'naming' }, replace: true })}
             className="flex items-center gap-5 group active:opacity-70 transition-opacity cursor-pointer w-full text-left"
           >
             <div className="w-16 h-16 rounded-full bg-[#3E3E3E] flex items-center justify-center text-gray-300">

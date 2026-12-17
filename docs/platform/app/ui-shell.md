@@ -21,6 +21,10 @@ Use:
 
 The OS no longer relies on DOM color auto-detection fallback. Declare the foreground when a page differs from the manifest default.
 
+### Device chrome
+
+The default device chrome profile in `os/chrome/` draws the status bar and gesture handle. The status bar reflects device state and shows up to three unread notification owners, with dots for overflow. Set the `device_chrome_profile` device preference to `legacy` to replay with the previous chrome. A custom status bar theme takes precedence over the profile. Keep reserving the usual app status bar space with `pt-10`.
+
 ### Foreground fallback chain
 
 The system chrome resolves its foreground color from declarative signals only — it never samples the page's background pixels.
@@ -85,12 +89,12 @@ Discrete UI state belongs in the route/history stack:
 |---|---|
 | Main tabs | Separate pathname routes such as `/`, `/contacts`, `/me`; switch with `replace`. |
 | Dialogs / drawers | Push search params or dialog routes; close with back. |
-| Finite substates | `uiStates` in `navigation.declaration.ts`. |
+| Finite substates | `search` values in the app's `routes.ts`. |
 
 Avoid `useState` for modal visibility when Back should close the modal. App Back only understands URL/history state.
 
 ## Related Docs
 
 - Keyboard and IME details → [../os/services/input-keyboard.md](../os/services/input-keyboard.md)
-- Navigation declaration grammar → [../navigation/declaration.md](../navigation/declaration.md)
+- Route tables and jumps → [../navigation/routes.md](../navigation/routes.md)
 - App contract → [module-contract.md](module-contract.md)

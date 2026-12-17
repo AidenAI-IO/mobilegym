@@ -14,7 +14,7 @@ This guide walks you from a fresh clone to a fully evaluated task in about 10 mi
 ## Install
 
 ```bash
-git clone https://github.com/<YOUR_ORG>/mobilegym.git
+git clone https://github.com/Purewhiter/mobilegym.git
 cd mobilegym
 
 # Front-end / simulator
@@ -24,13 +24,16 @@ npm install
 pip install -r bench_env/requirements.txt
 playwright install chromium
 
-# Companion dataset (~1.9 GB: synthetic Bilibili / RedNote / eBay / Spotify / Maps / themes / wallpapers; CC BY-NC 4.0)
-curl -L -o mobilegym-data.tar.gz \
-  https://github.com/Purewhiter/mobilegym/releases/download/data-v0.1.0/mobilegym-data-v0.1.0.tar.gz
-tar -xzf mobilegym-data.tar.gz && rm mobilegym-data.tar.gz
+# Companion dataset (data-v0.2.0, ~3.04 GB total across two archives; CC BY-NC 4.0:
+#   core ~1.99 GB: Bilibili / RedNote / eBay / Spotify / Maps / Weather / Reading / IME / themes / wallpapers
+#   social ~1.05 GB: mirrored X & Reddit media)
+curl -LO https://github.com/Purewhiter/mobilegym/releases/download/data-v0.2.0/mobilegym-data-v0.2.0-core.tar.gz
+curl -LO https://github.com/Purewhiter/mobilegym/releases/download/data-v0.2.0/mobilegym-data-v0.2.0-social.tar.gz
+tar -xzf mobilegym-data-v0.2.0-core.tar.gz && tar -xzf mobilegym-data-v0.2.0-social.tar.gz
+rm mobilegym-data-v0.2.0-core.tar.gz mobilegym-data-v0.2.0-social.tar.gz
 ```
 
-> Without the dataset, most simulated apps (Bilibili, RedNote, eBay, Spotify, Map, ThemeStore) will render empty. Alternatively set `VITE_CDN_BASE` to a URL that serves these files (the deployed demo uses a CDN mirror).
+> Without the dataset, most simulated apps (Bilibili, RedNote, X, Reddit, eBay, Spotify, Map, ThemeStore) will render empty or missing images. Alternatively set `VITE_CDN_BASE` to a URL that serves these files (the deployed demo uses a CDN mirror).
 
 ## Configure simulator keys (optional)
 
@@ -43,7 +46,7 @@ Simulator keys are recommended for the best local fidelity, but optional for the
 - **`VITE_AI_BASE_URL`** / **`VITE_AI_MODEL`** / **`VITE_AI_API_KEY`** — OpenAI-compatible endpoint for the built-in OS LLM. Empty → mock/random replies.
 - **`VITE_CDN_BASE`** — CDN prefix for large media (wallpapers, ringtones, app icons). Empty → uses the local `/cdn` mirror from the companion dataset.
 
-See [`.env.example`](../.env.example) for the full list (including advanced flags like `VITE_GW_ALLOW_HOSTS` and `VITE_STORAGE_ISOLATION_MODE`). To use any of these:
+See [`.env.example`](../.env.example) for the full list (including advanced flags like `VITE_GW_ALLOW_HOSTS`). To use any of these:
 
 ```bash
 cp .env.example .env.local
@@ -67,11 +70,13 @@ Open `http://localhost:3000` in any modern browser. You'll see an Android-style 
 > ```bash
 > conda install -c conda-forge nginx                # one-time, if not already installed
 > npm run build
-> ./scripts/server/start_nginx_gateway.sh           # → https://localhost:4180  (HTTP/2 + TLS, 8 workers)
+> ./scripts/server/start_nginx_gateway.sh           # → http://127.0.0.1:4182 (plain HTTP) & https://localhost:4180 (HTTP/2 + TLS)
 > # stop: ./scripts/server/start_nginx_gateway.sh stop
 > ```
 >
-> Then pass `--env-url https://localhost:4180`. This nginx HTTPS endpoint is the specific case where the local certificate issue can appear: the gateway uses a self-signed localhost certificate, and Chromium may reject the Service Worker script fetch for `/map-sw.js` even when the page itself loaded. `bench_env` sets Playwright `ignore_https_errors=True` and launches Chromium with `--ignore-certificate-errors`; both are intentional because the context-level flag alone is not enough for this Service Worker registration path.
+> The script also starts the device server (`device/main.ts`, which holds all per-session OS, app, and provider state, the virtual file system, and 9 shared app catalog modules: RedBook, Bilibili, Railway 12306, Reddit, X, eBay, Spotify, Weather, and Map) as `DEVICE_WORKERS` Node shards (default 2, about 1GB of memory each); nginx routes each session's `/__device` requests to the shard that holds it. It needs `node` on `PATH` (or `NODE_BIN`).
+>
+> For local benchmarks, prefer `--env-url http://127.0.0.1:4182` (plain HTTP on loopback — avoids Chromium disabling its HTTP cache under a self-signed certificate). If you use the HTTPS endpoint (`--env-url https://localhost:4180`), the local certificate issue can appear: the gateway uses a self-signed localhost certificate, and Chromium may reject the Service Worker script fetch for `/map-sw.js` even when the page itself loaded. `bench_env` sets Playwright `ignore_https_errors=True` and launches Chromium with `--ignore-certificate-errors`; both are intentional because the context-level flag alone is not enough for this Service Worker registration path.
 >
 > This matters most when `VITE_GOOGLE_MAPS_API_KEY` is empty: the Map app intentionally uses a placeholder key plus the local Service Worker cache to replay captured Maps JS/resources. If the Service Worker fails to register, the placeholder load can go online and report `InvalidKeyMapError`. With a valid Google key, live map loading can work even without the Service Worker, assuming the key is valid for `localhost`, the required Google APIs are enabled, and network access is available. The key is still optional for benchmark use, but it gives the Map app a better display and a real online fallback when the cache does not cover a place.
 
@@ -173,13 +178,14 @@ This flag only affects the Playwright browser's outbound requests; the agent pro
 If you just want every command in one block:
 
 ```bash
-git clone https://github.com/<YOUR_ORG>/mobilegym.git && cd mobilegym
+git clone https://github.com/Purewhiter/mobilegym.git && cd mobilegym
 npm install
 pip install -r bench_env/requirements.txt && playwright install chromium
 
-curl -L -o mobilegym-data.tar.gz \
-  https://github.com/Purewhiter/mobilegym/releases/download/data-v0.1.0/mobilegym-data-v0.1.0.tar.gz
-tar -xzf mobilegym-data.tar.gz && rm mobilegym-data.tar.gz
+curl -LO https://github.com/Purewhiter/mobilegym/releases/download/data-v0.2.0/mobilegym-data-v0.2.0-core.tar.gz
+curl -LO https://github.com/Purewhiter/mobilegym/releases/download/data-v0.2.0/mobilegym-data-v0.2.0-social.tar.gz
+tar -xzf mobilegym-data-v0.2.0-core.tar.gz && tar -xzf mobilegym-data-v0.2.0-social.tar.gz
+rm mobilegym-data-v0.2.0-core.tar.gz mobilegym-data-v0.2.0-social.tar.gz
 
 npm run dev &                                              # http://localhost:3000
 

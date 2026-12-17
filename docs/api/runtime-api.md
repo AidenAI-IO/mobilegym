@@ -15,7 +15,6 @@ The available namespaces:
 | `window.__SIM_FS__` | Simulated file-system access |
 | `window.__SIM_MEDIA__` | Simulated media-library access |
 | `window.__SIM_AI__` | Optional simulated AI service hooks |
-| `window.__STORAGE_ISOLATION__` | Current storage-isolation mode metadata |
 | `window.__getScrollMeta__` | Read-only scroll-container state |
 
 You can open the browser DevTools and call any of these directly. The benchmark calls them via Playwright's `evaluate()`.
@@ -31,9 +30,9 @@ const state = window.__SIM__.getState();
 // → { os: {...}, apps: { wechat: {...}, alipay: {...}, ... } }
 ```
 
-This is the **only** state the benchmark trusts for judging. The full `getState()` schema, including per-app snapshots, is documented in [app-state-schema.md](app-state-schema.md). Key trees:
+This snapshot is the benchmark's source of runtime state. Catalog-backed judges combine it with shared catalog data through the device server. The full `getState()` schema, including per-app snapshots, is documented in [app-state-schema.md](app-state-schema.md). Key trees:
 
-- `state.os.settings` — `global` / `system` / `secure` / app-specific
+- `state.os.settings` — `global` / `system` (per-app settings live in `state.apps.<appId>.settings`; Android `Settings.Secure`-like state lives in `state.os.permissions` / `state.os.preferences`)
 - `state.os.hardware` — battery, wifi, cellular, sensors
 - `state.os.permissions` / `preferences`
 - `state.os.providers` — contacts, sms, media (shared content)
@@ -41,9 +40,13 @@ This is the **only** state the benchmark trusts for judging. The full `getState(
 - `state.os.services` — registered service snapshots other than clipboard / notifications
 - `state.apps.<appId>` — each app's runtime overlay
 
+### `__SIM__.waitForStateCommit()`
+
+Waits for queued device operations and retries unsaved browser-authoritative writes once. It rejects if writes remain unsaved or the device session resets while it waits. The benchmark calls it before reading the final state.
+
 ### `__SIM__.reset()`
 
-Clears all simulator state (localStorage + in-memory stores) and reloads the page.
+Clears simulator state, discards the device session, and reloads the page.
 
 ```js
 await window.__SIM__.reset();
@@ -53,14 +56,14 @@ There is also `__SIM__.resetState()` which clears state without reloading — us
 
 ### `__SIM__.setState(patch, options?)`
 
-Merges a partial state into the live simulator. Use this to inject task-initial conditions.
+Merges a partial state into the live simulator and synchronizes affected device-backed stores with the device session. Use this to inject task-initial conditions.
 
 ```js
-window.__SIM__.setState({ apps: { wechat: { user: { id: 'u_42' } } } });
-window.__SIM__.setState(snapshot, { deep: true, reload: true });
+await window.__SIM__.setState({ apps: { wechat: { user: { id: 'u_42' } } } });
+await window.__SIM__.setState(snapshot, { deep: true, reload: true });
 ```
 
-`setState()` is synchronous. If `reload: true` is passed, it triggers `window.location.reload()` after applying the patch.
+`setState()` is asynchronous and returns `Promise<void>` — always `await` it before reading state or reloading. Multi-target patches are transactional: if any target rejects, earlier targets in the same call are rolled back. If `reload: true` is passed, it flushes pending writes and triggers `window.location.reload()` after the patch commits.
 
 ### `__SIM__.waitForData(appIds?)` / preload helpers / `warmUpAllApps()`
 

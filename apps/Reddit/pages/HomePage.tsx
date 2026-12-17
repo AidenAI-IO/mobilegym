@@ -1,9 +1,10 @@
+import { useLocation } from 'react-router-dom';
 import React from 'react';
 import { TopBar } from '../components/TopBar';
 import type { RedditPost } from '../types';
 import { useRedditStore } from '../state';
 import { useShallow } from 'zustand/react/shallow';
-import { useRedditPosts } from '../hooks/useRedditPosts';
+import { useRedditFeed } from '../hooks/useRedditPosts';
 import {
   IcUpvote,
   IcDownvote,
@@ -24,6 +25,7 @@ import {
   IcShare,
 } from '../res/icons';
 import { useRedditGestures } from '../hooks/useRedditGestures';
+import { routes } from '../routes';
 const asset = (r: unknown) => { const s = String(r ?? '').trim(); return (!s || s.startsWith('http')) ? s : `/@app-assets/Reddit/${s}`; };
 
 /* ── helpers (module-level, stable) ── */
@@ -77,7 +79,11 @@ const PostImageCarousel: React.FC<{ images: string[] }> = React.memo(({ images }
     });
   }, [images.length]);
 
-  React.useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
+  // Also runs when the page is hidden on the back stack: clear the ref, or scrolling after it comes back never loads more.
+  React.useEffect(() => () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+  }, []);
 
   return (
     <div className="px-4 relative">
@@ -110,19 +116,19 @@ interface PostCardProps {
   isJoined: boolean;
   onVote: (postId: string, dir: 'up' | 'down') => void;
   onToggleJoin: (communityId: string) => void;
-  onMoreMenu: (postId: string) => void;
+  moreMenuBind: (postId: string) => React.HTMLAttributes<HTMLElement>;
   onPostClick: (e: React.MouseEvent, postId: string) => void;
 }
 
 // 注意：bindTap 不能作为 prop 传入——`useTriggerGestures` 内的 bindTap 是普通函数
 // 声明，每次 HomePage rerender 都是新引用，会让 React.memo 的浅比较失败导致全表卡片
 // 重渲染。改为在卡片内部调用 useRedditGestures()，让 prop 集合保持稳定（post 引用
-// 由 useRedditPosts useMemo 保证、voted/isJoined 是原始值、其他 callback 已 useCallback
+// 由 useRedditFeed 的查询结果保证、voted/isJoined 是原始值、其他 callback 已 useCallback
 // 化或是 Zustand action）。
 const PostCard: React.FC<PostCardProps> = React.memo(({
-  post, voted, isJoined, onVote, onToggleJoin, onMoreMenu, onPostClick,
+  post, voted, isJoined, onVote, onToggleJoin, moreMenuBind, onPostClick,
 }) => {
-  const { bindTap } = useRedditGestures();
+  const { bindTap, nav, bindNav } = useRedditGestures();
   const communityId = post.subreddit;
   return (
     <div
@@ -146,7 +152,7 @@ const PostCard: React.FC<PostCardProps> = React.memo(({
                 <button
                   type="button"
                   aria-label="Open user profile"
-                  {...bindTap('profile.user.open', { params: { username: normalizeUsername(post.author) } })}
+                  {...bindNav(routes.user, { params: { username: normalizeUsername(post.author) }, search: { tab: 'posts' } })}
                   className="w-4 h-4 rounded-full bg-gray-200 overflow-hidden relative flex-shrink-0"
                 >
                   <div className="absolute inset-0 flex items-center justify-center text-[9px] font-black text-app-text-muted select-none">u</div>
@@ -175,7 +181,7 @@ const PostCard: React.FC<PostCardProps> = React.memo(({
             </button>
           )}
           {!post.isAd && (
-            <button type="button" aria-label="Post menu" onClick={() => onMoreMenu(post.id)} className="w-8 h-8 rounded-full flex items-center justify-center text-gray-600 active:bg-gray-100">
+            <button type="button" aria-label="Post menu" {...moreMenuBind(post.id)} className="w-8 h-8 rounded-full flex items-center justify-center text-gray-600 active:bg-gray-100">
               <IcMoreVert className="w-5 h-5" strokeWidth={2} />
             </button>
           )}
@@ -218,7 +224,7 @@ const PostCard: React.FC<PostCardProps> = React.memo(({
           </div>
 
           <div className="flex items-center gap-2 min-w-0">
-            <button type="button" {...bindTap('post.comments.open', { params: { postId: post.id } })} className="flex items-center gap-2 border border-app-border rounded-full px-3 py-1.5 bg-app-surface active:bg-gray-50">
+            <button type="button" {...bindNav(routes.post, { params: { postId: post.id } })} className="flex items-center gap-2 border border-app-border rounded-full px-3 py-1.5 bg-app-surface active:bg-gray-50">
               <img src={asset('basic/icon_comment.png')} alt="Comments" className="w-6 h-5 object-contain opacity-60" draggable={false} />
               <span className="text-sm font-bold text-gray-700">{post.comments}</span>
             </button>
@@ -243,32 +249,33 @@ const PostCard: React.FC<PostCardProps> = React.memo(({
 /* ── Main page ── */
 
 export const HomePage: React.FC = () => {
-  const posts = useRedditPosts();
+  const [displayCount, setDisplayCount] = React.useState(PAGE_SIZE);
+  const { posts: visiblePosts, total: totalPosts } = useRedditFeed(displayCount);
   const { joinedCommunityIds, postVotes } = useRedditStore(useShallow((s) => ({
     joinedCommunityIds: s.user.joinedCommunityIds,
     postVotes: s.user.postVotes,
   })));
   const votePost = useRedditStore((s) => s.votePost);
   const toggleJoin = useRedditStore((s) => s.toggleJoin);
-  const { go } = useRedditGestures();
-  const [postMoreMenuPostId, setPostMoreMenuPostId] = React.useState<string | null>(null);
+  const { nav, bindNav, bindBack } = useRedditGestures();
+  // The post's more menu lives in the URL (?sheet=postMore&sheetPostId=): system back closes it.
+  const homeParams = new URLSearchParams(useLocation().search);
+  const postMoreMenuPostId = homeParams.get('sheet') === 'postMore' ? homeParams.get('sheetPostId') : null;
 
-  const [displayCount, setDisplayCount] = React.useState(PAGE_SIZE);
   const scrollContainerRef = React.useRef<HTMLDivElement>(null);
   const loadingRef = React.useRef(false);
 
-  const closePostMoreMenu = React.useCallback(() => { setPostMoreMenuPostId(null); }, []);
 
   const handlePostClick = React.useCallback(
     (e: React.MouseEvent, postId: string) => {
       const el = e.target as HTMLElement | null;
       if (el?.closest?.('button, a, [data-trigger], [data-action], [data-comment-action]')) return;
-      go('post.comments.open', { postId });
+      nav.push(routes.post, { postId });
     },
-    [go],
+    [nav],
   );
 
-  const openMoreMenu = React.useCallback((postId: string) => { setPostMoreMenuPostId(postId); }, []);
+  const moreMenuBind = (postId: string) => bindNav(routes.home, { search: { sheet: 'postMore', sheetPostId: postId }, stopPropagation: true });
 
   React.useEffect(() => {
     const container = scrollContainerRef.current;
@@ -278,11 +285,12 @@ export const HomePage: React.FC = () => {
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        if (loadingRef.current || displayCount >= posts.length) return;
+        // Ask for the next page only once the current one has arrived.
+        if (loadingRef.current || displayCount >= totalPosts || visiblePosts.length < displayCount) return;
         const { scrollTop, scrollHeight, clientHeight } = container;
         if (scrollHeight - scrollTop - clientHeight < 800) {
           loadingRef.current = true;
-          setDisplayCount(prev => Math.min(prev + PAGE_SIZE, posts.length));
+          setDisplayCount(prev => Math.min(prev + PAGE_SIZE, totalPosts));
           loadingRef.current = false;
         }
       });
@@ -292,7 +300,7 @@ export const HomePage: React.FC = () => {
       container.removeEventListener('scroll', handleScroll);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [displayCount, posts.length]);
+  }, [displayCount, totalPosts, visiblePosts.length]);
 
   return (
     <div className="flex flex-col h-full bg-[#DAE0E6] relative">
@@ -300,7 +308,7 @@ export const HomePage: React.FC = () => {
 
       {postMoreMenuPostId && (
         <div className="fixed inset-0 z-[250]">
-          <div className="absolute inset-0 bg-black/40" aria-label="Close post menu" onClick={closePostMoreMenu} />
+          <div className="absolute inset-0 bg-black/40" aria-label="Close post menu" {...bindBack()} />
           <div
             className="absolute left-0 right-0 bottom-0 bg-app-surface rounded-t-3xl px-4 pt-3 pb-8 shadow-[0_-12px_28px_rgba(0,0,0,0.18)]"
             onClick={(e) => e.stopPropagation()}
@@ -348,7 +356,7 @@ export const HomePage: React.FC = () => {
         data-scroll-container="main"
         data-scroll-direction="vertical"
       >
-        {posts.slice(0, displayCount).map((post) => (
+        {visiblePosts.map((post) => (
           <PostCard
             key={post.id}
             post={post}
@@ -356,12 +364,12 @@ export const HomePage: React.FC = () => {
             isJoined={joinedCommunityIds.includes(post.subreddit)}
             onVote={votePost}
             onToggleJoin={toggleJoin}
-            onMoreMenu={openMoreMenu}
+            moreMenuBind={moreMenuBind}
             onPostClick={handlePostClick}
           />
         ))}
 
-        {displayCount < posts.length && (
+        {visiblePosts.length < totalPosts && (
           <div className="flex justify-center items-center py-6">
             <div className="w-8 h-8 border-4 border-gray-300 border-t-[#FF4500] rounded-full animate-spin" />
           </div>

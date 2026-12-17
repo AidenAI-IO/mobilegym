@@ -1,11 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   SCROLL_LAB_ITEMS,
   SCROLL_LAB_ITEM_COUNT,
   SCROLL_LAB_TARGET_ORDINALS,
 } from '../apps/ScrollLab/data';
-import { NAVIGATION_DECLARATION } from '../apps/ScrollLab/navigation.declaration';
+import { getAllStoreStates, resetAllAppStores } from '../os/appStoreRegistry';
 import { useScrollLabStore } from '../apps/ScrollLab/state';
 
 describe('Scroll Lab deterministic long-list fixture', () => {
@@ -60,18 +59,16 @@ describe('Scroll Lab deterministic long-list fixture', () => {
     expect(SCROLL_LAB_ITEMS.some((item) => item.preview.zh.includes('白色纸箱'))).toBe(true);
   });
 
-  it('declares and tags the primary vertical scroll surface', () => {
-    const listRoute = NAVIGATION_DECLARATION.routes.find((route) => route.path === '/');
-    expect(listRoute?.scrollContainers).toEqual([
-      expect.objectContaining({ name: 'main', direction: 'vertical' }),
-    ]);
-
-    const source = readFileSync('apps/ScrollLab/pages/ScrollLabListPage.tsx', 'utf8');
-    expect(source).toContain('data-scroll-container="main"');
-    expect(source).toContain('data-scroll-direction="vertical"');
-    expect(source).toContain("'scroll_lab.list.openItem'");
-    expect(source).not.toContain('target_badge');
-    expect(source).not.toContain('String(item.ordinal).padStart');
+  it('clears selection and scroll evidence between episodes', () => {
+    useScrollLabStore.getState().selectItem('scroll-item-024');
+    useScrollLabStore.getState().recordScroll(800, 10);
+    expect(getAllStoreStates().scroll_lab).toMatchObject({
+      selectedItemId: 'scroll-item-024', maxFirstVisibleOrdinal: 10,
+    });
+    resetAllAppStores();
+    expect(getAllStoreStates().scroll_lab).toMatchObject({
+      selectedItemId: null, scrollTop: 0, maxFirstVisibleOrdinal: 1,
+    });
   });
 
   it('records the selected item id as judgeable app state', () => {

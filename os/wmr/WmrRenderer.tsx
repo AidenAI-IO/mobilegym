@@ -16,6 +16,16 @@ import {
 } from './WmrBundleCache';
 import { beginWmrPerf } from './WmrPerf';
 import { getPassiveDataUpdateDelayMs } from './passiveRefresh';
+import { clearAmbientTimeout, setAmbientTimeout } from '../idle';
+import { resolveCdnUrl } from '../utils/cdn';
+
+function resolveWmrPreviewUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/themes/')) return resolveCdnUrl(trimmed.slice(1));
+  if (trimmed.startsWith('themes/') || trimmed.startsWith('/cdn/')) return resolveCdnUrl(trimmed);
+  return trimmed;
+}
 
 interface WmrRendererProps {
   /** URL to the widget's manifest.xml directory, e.g. "/themes/<id>/clock_2x4/" */
@@ -215,6 +225,9 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
           basePath: xmlBaseUrl ?? '',
           assetUrlResolver,
           onIntent: handleWmrIntent,
+          onImageSettled: () => {
+            if (!cancelled) wakeRenderLoopRef.current?.();
+          },
           enableHitRegions: analysis.hasInteractiveNodes,
           enableMeasurePass: analysis.needsMeasurePass,
         }, designW, designH, doc.root.tag !== 'Widget');
@@ -364,7 +377,7 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
     const activeAnalysis = analysis;
 
     let rafId: number | null = null;
-    let timerId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     let lastRender = 0;
     let renderRequested = false;
     // Absolute real time at which provider/time data is next due; 0 = on the first frame.
@@ -375,17 +388,20 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
         rafId = null;
       }
       if (timerId != null) {
-        window.clearTimeout(timerId);
+        clearAmbientTimeout(timerId);
         timerId = null;
       }
     };
+    // The loop's timers are its own cadence (a marquee repaints every 50 ms for as
+    // long as it is on screen), not work an input is waiting for: keep them out
+    // of idle detection, as the rAF frames already are.
     const scheduleNext = (delayMs: number) => {
       cancelScheduled();
       if (delayMs <= 34) {
         rafId = requestAnimationFrame(frame);
         return;
       }
-      timerId = window.setTimeout(frame, delayMs);
+      timerId = setAmbientTimeout(frame, Math.min(delayMs, 2_147_483_647));
     };
     const wake = () => {
       // Delayed commands can change static widgets before the next passive refresh.
@@ -427,7 +443,7 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
           stopRefresh();
         }
 
-        if (forceRender || shouldRefreshData || now - lastRender >= renderInterval) {
+        if (forceRender || shouldRefreshData || now >= activeRenderer.imageRetryAt || now - lastRender >= renderInterval) {
           lastRender = now;
           if (currentFrameRate > 0 || forceRender) {
             const stopAnim = beginWmrPerf('widget.animationRefresh', sourceKey);
@@ -441,7 +457,7 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
         const nowAfterWork = TimeService.realNow();
         const renderDelay = Math.max(16, renderInterval - (nowAfterWork - lastRender));
         const dataDelay = Math.max(16, nextDataRefreshAt - nowAfterWork);
-        scheduleNext(Math.min(renderDelay, dataDelay));
+        scheduleNext(Math.min(renderDelay, dataDelay, Math.max(1, activeRenderer.imageRetryAt - nowAfterWork)));
       } catch (err) {
         reportError('render', err);
       }
@@ -565,6 +581,8 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
     );
   }
 
+  const resolvedPreviewUrl = resolveWmrPreviewUrl(previewUrl);
+
   return (
     <div
       ref={containerRef}
@@ -594,9 +612,9 @@ export const WmrRenderer: React.FC<WmrRendererProps> = ({
           <div className="w-full h-full rounded-[16px] border border-white/10 bg-black/30 text-white/70 flex items-center justify-center text-sm">
             Loading...
           </div>
-        ) : previewUrl ? (
+        ) : resolvedPreviewUrl ? (
           <img
-            src={previewUrl}
+            src={resolvedPreviewUrl}
             alt=""
             draggable={false}
             className="w-full h-full rounded-[16px] object-cover select-none pointer-events-none"

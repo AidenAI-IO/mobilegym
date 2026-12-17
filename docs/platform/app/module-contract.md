@@ -10,9 +10,8 @@ An app lives under `apps/<Name>/` (third-party / daily app) or `system/<Name>/` 
 apps/<Name>/
 ├── manifest.ts                   # required — identity, theme, intent filters
 ├── <Name>App.tsx                 # required — entry component, *App.tsx pattern, default export
-├── navigation.declaration.ts     # required — FSM of routes / transitions / actions
-├── navigation.ts                 # required — go() / back() helpers
-├── navigation.types.ts           # required — local NavigationDeclaration type
+├── routes.ts                     # required — route table: pages + URL UI states
+├── hooks/use<Name>Gestures.ts    # required — wraps useNavGestures (bindNav / bindBack / nav)
 ├── state.ts                      # optional — Zustand store (auto-discovered)
 ├── res/                          # resources — colors, dimens, strings, icons
 │   ├── icons.tsx                 # required if you use any icons by name
@@ -27,9 +26,7 @@ apps/<Name>/
 │   └── *.json or loader.ts       # optional — large world data (lazy-loaded)
 ├── types.ts                      # app-level TypeScript types
 ├── constants.ts                  # structural constants (tabs, feature flags)
-├── context/<Name>Context.tsx     # optional — React Context provider for app state
-├── hooks/
-│   └── use<Name>Gestures.ts      # app-specific gesture hook wrapping useTriggerGestures
+├── context/<Name>Context.tsx     # optional — React Context provider for UI helpers
 ├── pages/                        # page components
 └── components/                   # shared in-app components
 ```
@@ -45,7 +42,7 @@ import type { AppManifest } from '@/os/types/manifest';
 import { IcLauncher } from './res/icons';
 
 export const manifest: AppManifest = {
-  id: 'habits',                    // appId — unique, also the localStorage key
+  id: 'habits',                    // appId — unique, also the device session app id
   packageName: 'com.example.habits',
   displayName: '习惯',
   displayNameEn: 'Habits',         // injected into OS i18n; no os/i18n/en.ts edit
@@ -82,7 +79,7 @@ export const manifest: AppManifest = {
 
 Rules:
 
-- `id` is the **appId** — every cross-reference (`__OS__.openApp('habits')`, the localStorage key, `apps.habits` in `__SIM__.getState()`) uses this string. Lowercase, no spaces.
+- `id` is the **appId** — every cross-reference (`__OS__.openApp('habits')`, the device session app id, `apps.habits` in `__SIM__.getState()`) uses this string. Lowercase, no spaces.
 - The directory name doesn't have to equal `id` — `apps/Wechat/` has `id: 'wechat'`. OS maps directory → id via the manifest.
 - `theme.colors` gets injected as CSS custom properties (`--app-primary`, `--app-text-primary`, …). Tailwind classes like `text-app-primary` are wired in `app.css` via Tailwind v4 `@theme inline`.
 - `displayNameEn` is auto-merged into the OS English string table — you don't edit `os/i18n/en.ts`.
@@ -93,16 +90,17 @@ Rules:
 The entry component. The filename **must** end in `App.tsx` and the component **must** be the file's default export — that's how `import.meta.glob('apps/*/*App.tsx')` finds it.
 
 ```tsx
-import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, useLocation } from 'react-router-dom';
+import { ActivityRouteHost } from '@/os/components/ActivityRouteHost';
 import { useAppNavigationHandler } from '@/os/hooks/useAppNavigationHandler';
 import { manifest } from './manifest';
-import { useAppNavigate } from './navigation';
+import { useNav } from '@/os/navigation';
 import HomePage from './pages/HomePage';
 import NewHabitPage from './pages/NewHabitPage';
 
 function HabitsAppInner() {
   const location = useLocation();
-  const { back } = useAppNavigate();
+  const { back } = useNav();
 
   useAppNavigationHandler(manifest.id, {
     onBack: () => {
@@ -113,10 +111,10 @@ function HabitsAppInner() {
   });
 
   return (
-    <Routes>
+    <ActivityRouteHost>
       <Route path="/" element={<HomePage />} />
       <Route path="/new" element={<NewHabitPage />} />
-    </Routes>
+    </ActivityRouteHost>
   );
 }
 
@@ -129,82 +127,48 @@ export default function HabitsApp() {
 }
 ```
 
-Two non-obvious rules:
+Four non-obvious rules:
 
 1. **`useAppNavigationHandler` must be called inside the `MemoryRouter`.** It registers your app's navigator with `AppNavigatorRegistry` (so the OS can `openApp(id, '/some/path')`), wires the app-level back handler (priority 100) into `BackDispatcher`, broadcasts lifecycle events into `AppLifecycle`, and keeps a shadow `HistoryTracker` in sync so `popTo()` works.
-2. **No `useNavigate()` from `react-router`.** Use the per-app `go()` / `back()` helpers from `navigation.ts`. The reason is in [`../navigation/declaration.md`](../navigation/declaration.md).
+2. **No `useNavigate()` from `react-router` in pages.** Use `bindNav` / `nav` from `os/navigation` with the app's route table, so every jump is typed and every control is tagged. See [`../navigation/routes.md`](../navigation/routes.md).
+3. **Routed pages that share a layout scroller go in `<RouteScrollContainer>`, never a plain `overflow-y-auto` div** (ESLint blocks `<Outlet />` / `<Routes>` / `<ActivityRouteHost>` inside one). A plain div survives navigation, so the next page inherits the previous page's `scrollTop`, clamped to its own height. How far it is clamped depends on frame timing (store updates commit at once, react-router commits the route change later in a transition), so identical actions end at different scroll positions from run to run. `RouteScrollContainer` (`os/components/RouteScrollContainer.tsx`) decides the position from the navigation alone: a new page starts at the top, back (POP) returns to where that entry was left, search-only changes (URL dialogs) keep it, and paths in `rememberPaths` (main tabs rendered in the same container) reopen where they were left. It renders `data-scroll-container` (`name`, default `main`) and `data-scroll-direction="vertical"` itself.
 
-## `navigation.types.ts` and `navigation.declaration.ts`
-
-Each app keeps a **local copy** of the `NavigationDeclaration` type. Decoupling per app: when the type evolves, you migrate apps one at a time instead of breaking the world.
-
-```ts
-// apps/Habits/navigation.types.ts
-export interface NavigationDeclaration {
-  app: string;
-  routes: RouteDeclaration[];
-  transitions: TransitionDeclaration[];
-  capabilities: { historyBack: boolean };
-  // ...
-}
+```tsx
+<RouteScrollContainer className="h-full overflow-y-auto no-scrollbar">
+  <Outlet />
+</RouteScrollContainer>
 ```
 
-Then:
+4. **Routed pages go in `<ActivityRouteHost>` (`os/components/ActivityRouteHost.tsx`), a drop-in for `<Routes>` that keeps the back stack like Fragments.** Every page instance on the Activity's back stack stays mounted; the ones below the top sit hidden in a React `<Activity>` with their state and DOM kept, and their scroll offsets are put back when they are shown again. Back returns to a page as it was left; a new push makes a new instance (A → B → A gives two A's); a run of entries with the same pathname is one instance, so URL dialogs stay in their page. Main tabs go in `persistent` (one instance each, kept across tab switches). A layout route (`<Route element={<Layout />}>`) renders once per instance, so it must render the tab page through `<Outlet />`, not keep its own copies of the tabs. Because a hidden page cleans up its effects and runs them again when shown:
+   - an effect that acts (a store write, a jump, a sent message) must be safe to run again, or guard itself with a ref;
+   - visible UI must not wait on a timer that an effect cleanup clears (a toast set in a handler and cleared on unmount stays up): give the timer to an effect, as `os/hooks/useTimedToast` does;
+   - a throttle ref (`if (ref.current) return; ref.current = requestAnimationFrame(...)`) must be reset in the cleanup that cancels it, or the page stops reacting once shown again;
+   - a page that replaces its own URL with another pathname while in use (a new note saved as `/note/<id>`) needs an `identity` that keeps it one instance.
+
+## `routes.ts`
+
+The route table lists every page and the discrete UI states it keeps in its URL:
 
 ```ts
-// apps/Habits/navigation.declaration.ts
-import type { NavigationDeclaration } from './navigation.types';
+// apps/Habits/routes.ts
+import { defineRoutes } from '../../os/navigation/routes';
 
-export const HabitsNavigation = {
-  app: 'habits',
-  routes: [
-    {
-      path: '/',
-      component: 'HomePage',
-      params: {},
-      entryPoint: 'home',
-      uiStates: [{ id: 'habits.home', search: {}, description: 'Home' }],
-      queryParams: {},
-      description: 'Home',
-    },
-    {
-      path: '/new',
-      component: 'NewHabitPage',
-      params: {},
-      entryPoint: 'none',
-      uiStates: [{ id: 'habits.new', search: {}, description: 'New habit' }],
-      queryParams: {},
-      description: 'New habit',
-    },
-  ],
-  transitions: [
-    {
-      id: 'habits.open-new',
-      from: 'habits.home',
-      to: '/new',
-      search: {},
-      searchParams: {},
-      params: {},
-      mode: 'push',
-      label: 'Open new habit',
-      ui: { placement: 'fab', icon: 'plus', gesture: 'tap' },
-    },
-  ],
-  capabilities: { historyBack: true },
-} as const satisfies NavigationDeclaration;
+export const routes = defineRoutes({
+  home: { path: '/' },
+  newHabit: { path: '/new' },
+  habit: { path: '/habit/:habitId', search: { sheet: ['edit', 'delete'] } },
+});
 ```
 
-Why `as const satisfies` rather than `: NavigationDeclaration`: keeps the literal types (so transition ID autocompletion works downstream) while still type-checking against the declaration shape.
-
-The full grammar — discrete `uiStates`, `queryParams`, `cases`, `preserveParams`, `actions`, conditions — is in [`../navigation/declaration.md`](../navigation/declaration.md). The minimal claim here is: **every route, every transition, every action your app can do is statically declared in this file**.
+Pages jump against it (`bindNav(routes.habit, { params: { habitId }, search: { sheet: 'edit' } })`, `nav.replace(routes.home)`); path params and declared UI-state values are type-checked. There is no transition table: which control goes where is ordinary code, and the graph of an app is explored from a running simulator. Details in [`../navigation/routes.md`](../navigation/routes.md).
 
 ## `state.ts` (optional but standard)
 
-If your app has any in-memory state, create it through the MobileGym app-store factory so the OS can discover, snapshot, reset, and adapt it:
+If your app has any persisted runtime state, create it through `createDeviceAppStore` (`os/device/deviceStore.ts`) so the OS can discover, sync with the device server session, snapshot, reset, and adapt it (never persist app state to `localStorage`):
 
 ```ts
 // apps/Habits/state.ts
-import { createAppStoreWithActions } from '@/os/createAppStore';
+import { createDeviceAppStore } from '@/os/device/deviceStore';
 import { HABITS_CONFIG } from './data';
 
 type HabitsState = {
@@ -215,10 +179,11 @@ type HabitsActions = {
   toggleDay: (id: string) => void;
 };
 
-export const useHabitsStore = createAppStoreWithActions<HabitsState, HabitsActions>(
+export const useHabitsStore = createDeviceAppStore<HabitsState, HabitsActions>(
   'habits',
   { habits: HABITS_CONFIG.habits },
-  (set) => ({
+  { localKeys: [], syncSetState: true },
+  (_device, set) => ({
     toggleDay: (id) =>
       set((s) => ({
         habits: s.habits.map(h => h.id === id ? { ...h, doneToday: !h.doneToday } : h),
@@ -229,8 +194,8 @@ export const useHabitsStore = createAppStoreWithActions<HabitsState, HabitsActio
 
 Two contracts:
 
-1. **The first `createAppStore*` argument is the appId** — it must equal `manifest.id`. It is also the default localStorage key.
-2. **Factory registration** — `createAppStore` / `createAppStoreWithActions` registers the store in the app-store registry. The OS eagerly imports `apps/*/state.ts` and `system/*/state.ts`, but a bare Zustand store is not enough for snapshots.
+1. **The first `createDeviceAppStore` argument is the appId** — it must equal `manifest.id`. It is used as both the device session app id and the `__SIM__.getState().apps.<appId>` snapshot key. Put page-only UI scratch fields (such as `_temp`) in `localKeys`.
+2. **Factory registration** — `createDeviceAppStore` registers the store in the app-store registry and syncs it with the device session (`device/stateOnly.ts` when `syncSetState: true`, or a custom `apps/<Name>/device/` module for catalog-backed apps — see [`../state/device-server.md`](../state/device-server.md)). The OS eagerly imports `apps/*/state.ts` and `system/*/state.ts`; a bare Zustand store is not visible to snapshots.
 
 If you want fine-grained control over what gets exposed to `__SIM__.getState()` and what gets reset by `__SIM__.reset()`, use `registerStateAdapter` (see [`../state/model.md`](../state/model.md)).
 
@@ -385,7 +350,7 @@ Why: the benchmark needs to replay deterministic time, override location for rep
 
 ### 2. Discrete UI states go through the URL
 
-Tabs, modals, sheets, drawers — anything that's "in a state, then in another state" — push or replace through `go()` with a search-param change. Never use `useState` for visibility.
+Tabs, modals, sheets, drawers — anything that's "in a state, then in another state" — push or replace through `bindNav` / `nav` with a `search` value. Never use `useState` for visibility.
 
 The back key listens to history, not React state. A `useState`-driven dialog **leaks through back press**: the user pushes back, the dialog stays open, the previous page navigates away. Push a `searchParams` entry instead; closing the dialog is just `back()`.
 
@@ -444,7 +409,7 @@ You usually don't need to think about this — it Just Works — but if you're d
 
 ## Where to go next
 
-- 🎯 The declarative navigation grammar in depth → [`../navigation/declaration.md`](../navigation/declaration.md)
+- 🎯 Route tables, jumps and exploring an app's graph → [`../navigation/routes.md`](../navigation/routes.md)
 - 🗃️ State, snapshots, world data vs. runtime overlay → [`../state/model.md`](../state/model.md)
 - 🚧 Cross-app calls (intents, launchMode, choosers) → [`../os/intent-system.md`](../os/intent-system.md)
 - 🧭 Cross-app Task/back-stack traces → [`../os/cross-app-launch.md`](../os/cross-app-launch.md)

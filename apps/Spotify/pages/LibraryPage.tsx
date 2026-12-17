@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useLocale } from '@/os/locale';
+import { cdn } from '@/os/utils/cdn';
 import { IcSearch, IcAdd, IcSort, IcGrid, IcHeart, IcPin, IcDownload, IcNavForward, IcCheck, IcNavBackArrow } from '../res/icons';
 import { useSearchParams } from 'react-router-dom';
 import { SPOTIFY_CONFIG } from '../data';
@@ -9,6 +10,7 @@ import { useSpotifyGestures } from '../hooks/useSpotifyGestures';
 import { useSpotifyStrings } from '../hooks/useSpotifyStrings';
 import { localizeSpotifyArtistName, localizeSpotifyText } from '../utils/localizeSpotifyText';
 import { searchITunes } from '../utils/itunes';
+import { routes } from '../routes';
 interface LibraryItem {
   id: string;
   name: string;
@@ -24,29 +26,29 @@ const SUGGESTED_NAMES = [
 ];
 
 const LOCAL_ARTIST_IMAGES: Record<string, string> = {
-  '许嵩': '/cdn/spotify/images/artists/57c801788d2d543b.jpg',
-  '林俊杰': '/cdn/spotify/images/artists/26611d4691c264ae.jpg',
-  '林俊傑': '/cdn/spotify/images/artists/26611d4691c264ae.jpg',
-  '周杰伦': '/cdn/spotify/images/artists/f4418ae92a1181fc.jpg',
-  '周杰倫': '/cdn/spotify/images/artists/f4418ae92a1181fc.jpg',
-  '孙燕姿': '/cdn/spotify/images/artists/ed819c57e605dc99.jpg',
-  '薛之谦': '/cdn/spotify/images/artists/57c801788d2d543b.jpg',
-  '陈奕迅': '/cdn/spotify/images/artists/a28152b5be62a920.jpg',
-  '张惠妹': '/cdn/spotify/images/artists/dd016a80ebc63ec9.jpg',
-  '莫文蔚': '/cdn/spotify/images/artists/84cf3e2796003af7.jpg',
-  'BTS': '/cdn/spotify/images/artists/44127f0b4e57b6f0.jpg',
-  'NewJeans': '/cdn/spotify/images/artists/774359a9cb22634e.jpg',
-  '周深': '/cdn/spotify/images/artists/a526975805839c04.jpg',
-  '谭维维': '/cdn/spotify/images/artists/ac83965058674aa0.jpg',
-  '陆虎': '/cdn/spotify/images/artists/48a6cbcaa7c7e6f1.jpg',
-  '王铮亮': '/cdn/spotify/images/artists/c3bf8ff998066b75.jpg',
-  '刘宇宁': '/cdn/spotify/images/artists/e00ceda949dcac14.jpg',
-  '李琦': '/cdn/spotify/images/artists/01a8e75493a39fd2.jpg',
-  '杨坤': '/cdn/spotify/images/artists/c29de0d5c7bb667e.jpg',
-  '张杰': '/cdn/spotify/images/artists/5a391509cd9e0741.jpg',
-  'Taylor Swift': '/cdn/spotify/images/artists/fe695fd99b055e71.jpg',
-  '邓紫棋': '/cdn/spotify/images/categories/6eeb258765394021.jpg',
-  '李荣浩': '/cdn/spotify/images/artists/bd916f1ce9cd801d.jpg',
+  '许嵩': cdn('spotify/images/artists/57c801788d2d543b.jpg'),
+  '林俊杰': cdn('spotify/images/artists/26611d4691c264ae.jpg'),
+  '林俊傑': cdn('spotify/images/artists/26611d4691c264ae.jpg'),
+  '周杰伦': cdn('spotify/images/artists/f4418ae92a1181fc.jpg'),
+  '周杰倫': cdn('spotify/images/artists/f4418ae92a1181fc.jpg'),
+  '孙燕姿': cdn('spotify/images/artists/ed819c57e605dc99.jpg'),
+  '薛之谦': cdn('spotify/images/artists/57c801788d2d543b.jpg'),
+  '陈奕迅': cdn('spotify/images/artists/a28152b5be62a920.jpg'),
+  '张惠妹': cdn('spotify/images/artists/dd016a80ebc63ec9.jpg'),
+  '莫文蔚': cdn('spotify/images/artists/84cf3e2796003af7.jpg'),
+  'BTS': cdn('spotify/images/artists/44127f0b4e57b6f0.jpg'),
+  'NewJeans': cdn('spotify/images/artists/774359a9cb22634e.jpg'),
+  '周深': cdn('spotify/images/artists/a526975805839c04.jpg'),
+  '谭维维': cdn('spotify/images/artists/ac83965058674aa0.jpg'),
+  '陆虎': cdn('spotify/images/artists/48a6cbcaa7c7e6f1.jpg'),
+  '王铮亮': cdn('spotify/images/artists/c3bf8ff998066b75.jpg'),
+  '刘宇宁': cdn('spotify/images/artists/e00ceda949dcac14.jpg'),
+  '李琦': cdn('spotify/images/artists/01a8e75493a39fd2.jpg'),
+  '杨坤': cdn('spotify/images/artists/c29de0d5c7bb667e.jpg'),
+  '张杰': cdn('spotify/images/artists/5a391509cd9e0741.jpg'),
+  'Taylor Swift': cdn('spotify/images/artists/fe695fd99b055e71.jpg'),
+  '邓紫棋': cdn('spotify/images/categories/6eeb258765394021.jpg'),
+  '李荣浩': cdn('spotify/images/artists/bd916f1ce9cd801d.jpg'),
 };
 
 const localArtistImage = (name: string) => LOCAL_ARTIST_IMAGES[name.trim()];
@@ -54,7 +56,7 @@ const localArtistImage = (name: string) => LOCAL_ARTIST_IMAGES[name.trim()];
 const AddArtistView: React.FC<{ onAdd: (items: LibraryItem[]) => void, existingNames: string[] }> = ({ onAdd, existingNames }) => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
-  const { bindBack, bindTap, back } = useSpotifyGestures();
+  const { bindBack, bindTap, back, bindNav } = useSpotifyGestures();
   const s = useSpotifyStrings();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [searchTerm, setSearchTerm] = useState('');
@@ -219,16 +221,16 @@ const AddArtistView: React.FC<{ onAdd: (items: LibraryItem[]) => void, existingN
 export const LibraryPage: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { bindTap } = useSpotifyGestures();
+  const [searchParams] = useSearchParams();
+  const { bindTap, bindNav } = useSpotifyGestures();
   const s = useSpotifyStrings();
   const { likedSongs, customPlaylists, followedArtists } = useSpotifyStore(useShallow(s => ({
     likedSongs: s.likedSongs, customPlaylists: s.customPlaylists, followedArtists: s.followedArtists,
   })));
   const likedCount = likedSongs?.length || 0;
   const activeFilter = (searchParams.get('filter') ?? 'all') as 'all' | 'playlist' | 'artist';
-  const setActiveFilter = (val: 'all' | 'playlist' | 'artist') =>
-    setSearchParams(p => { if (val === 'all') p.delete('filter'); else p.set('filter', val); return p; }, { replace: true });
+  const bindFilter = (val: 'all' | 'playlist' | 'artist') =>
+    bindNav(routes.library, { search: { filter: val === 'all' ? null : val }, replace: true });
 
   const artistImages = useMemo(() => {
     const images: Record<string, string> = {};
@@ -273,7 +275,7 @@ export const LibraryPage: React.FC = () => {
         <header className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <div
-              {...bindTap('library.sidebar.open')}
+              {...bindNav(routes.library, { search: { drawer: 'sidebar' } })}
               className="w-9 h-9 rounded-full bg-amber-700 flex items-center justify-center text-sm font-bold cursor-pointer active:scale-95 transition-transform"
             >
               {SPOTIFY_CONFIG.user.initial}
@@ -284,7 +286,7 @@ export const LibraryPage: React.FC = () => {
             <IcSearch size={26} />
             <IcAdd
               size={28}
-              {...(bindTap('library.create.open') as unknown as Record<string, unknown>)}
+              {...(bindNav(routes.create, { search: { view: 'menu', source: 'library' } }) as unknown as Record<string, unknown>)}
               className="cursor-pointer active:scale-95 transition-transform"
             />
           </div>
@@ -295,7 +297,7 @@ export const LibraryPage: React.FC = () => {
           {activeFilter !== 'all' && (
             <button
               className="w-8 h-8 rounded-full bg-[#2A2A2A] flex items-center justify-center text-white"
-              onClick={() => setActiveFilter('all')}
+              {...bindFilter('all')}
             >
               ✕
             </button>
@@ -303,7 +305,7 @@ export const LibraryPage: React.FC = () => {
           {(activeFilter === 'all' || activeFilter === 'playlist') && (
             <button
               className={`px-4 py-1.5 rounded-full text-sm font-medium border border-transparent ${activeFilter === 'playlist' ? 'bg-app-primary text-black' : 'bg-[#2A2A2A] text-white'}`}
-              onClick={() => setActiveFilter(activeFilter === 'playlist' ? 'all' : 'playlist')}
+              {...bindFilter(activeFilter === 'playlist' ? 'all' : 'playlist')}
             >{s.library_chip_playlist}</button>
           )}
           {activeFilter === 'playlist' && (
@@ -314,7 +316,7 @@ export const LibraryPage: React.FC = () => {
           {(activeFilter === 'all' || activeFilter === 'artist') && (
             <button
               className={`px-4 py-1.5 rounded-full text-sm font-medium border border-transparent ${activeFilter === 'artist' ? 'bg-app-primary text-black' : 'bg-[#2A2A2A] text-white'}`}
-              onClick={() => setActiveFilter(activeFilter === 'artist' ? 'all' : 'artist')}
+              {...bindFilter(activeFilter === 'artist' ? 'all' : 'artist')}
             >{s.library_chip_artist}</button>
           )}
         </div>
@@ -349,7 +351,7 @@ export const LibraryPage: React.FC = () => {
         {/* Liked Songs */}
         {activeFilter !== 'artist' && (
         <div
-          {...bindTap('likedSongs.open')}
+          {...bindNav(routes.likedSongs)}
           className="flex items-center gap-4 p-2 -mx-2 active:bg-black/20 rounded-md cursor-pointer transition-colors hover:bg-white/10"
         >
           <div className="w-[76px] h-[76px] bg-gradient-to-br from-[#450af5] to-[#c4efd9] flex items-center justify-center flex-shrink-0">
@@ -369,7 +371,7 @@ export const LibraryPage: React.FC = () => {
         {activeFilter !== 'artist' && customPlaylists?.map((playlist) => (
           <div
             key={playlist.id}
-            {...bindTap('playlist.open', { params: { id: playlist.id } })}
+            {...bindNav(routes.playlist, { params: { id: playlist.id } })}
             className="flex items-center gap-4 p-2 -mx-2 active:bg-black/20 rounded-md cursor-pointer transition-colors hover:bg-white/10"
           >
             <div className="w-[76px] h-[76px] bg-[#282828] flex items-center justify-center flex-shrink-0">
@@ -386,7 +388,7 @@ export const LibraryPage: React.FC = () => {
         {activeFilter !== 'playlist' && (followedArtists || []).map((name, idx) => (
           <div
             key={`artist-${name}-${idx}`}
-            {...bindTap('artist.open', { params: { name } })}
+            {...bindNav(routes.artist, { params: { name } })}
             className="flex items-center gap-4 p-2 -mx-2 active:bg-black/20 rounded-md cursor-pointer transition-colors hover:bg-white/10"
           >
             <div className="w-[76px] h-[76px] rounded-full overflow-hidden bg-[#2A2A2A] flex-shrink-0">

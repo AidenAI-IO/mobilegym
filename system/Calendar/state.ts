@@ -1,12 +1,14 @@
-import { createAppStoreWithActions, memoSelector } from '../../os/createAppStore';
+import { memoSelector } from '../../os/appStoreRegistry';
+import { createDeviceAppStore } from '../../os/device/deviceStore';
 import { CALENDAR_CONFIG } from './data';
 import * as TimeService from '@/os/TimeService';
 import type { CalendarEvent, CalendarSettings } from './types';
+import { base36, nextStream } from '../../os/RandomService';
 
 // ---- Helper functions ----
 
 function randomId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;
+  return `${prefix}_${base36(nextStream(`calendar.${prefix}`), 8)}${TimeService.now().toString(36).slice(-4)}`;
 }
 
 function startOfDayTs(ts: number): number {
@@ -39,10 +41,13 @@ const initialState: CalendarState = {
   selectedDateTs: startOfDayTs(TimeService.now()),
 };
 
-export const useCalendarStore = createAppStoreWithActions<CalendarState, CalendarActions>(
+// State lives in the device server session (device/stateOnly.ts); the actions
+// below run here as before and every write is saved there.
+export const useCalendarStore = createDeviceAppStore<CalendarState, CalendarActions>(
   'calendar',
   initialState,
-  (set, get) => ({
+  { localKeys: [], syncSetState: true },
+  (_device, set, get) => ({
     updateSettings: (patch: Partial<CalendarSettings>) => {
       set(state => ({ settings: { ...state.settings, ...patch } }));
     },

@@ -13,9 +13,11 @@ import { useRedditGestures } from '../hooks/useRedditGestures';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
 import { useMyRedditComments } from '../hooks/useRedditComments';
-import { useRedditPosts } from '../hooks/useRedditPosts';
-import type { RedditPost } from '../types';
+import { useRedditPostsByIdsQuery } from '../hooks/useRedditPosts';
+import type { Comment, RedditPost } from '../types';
+import { useDeviceQuery } from '../../../os/device/deviceStore';
 import * as TimeService from '../../../os/TimeService';
+import { routes } from '../routes';
 const asset = (r: unknown) => { const s = String(r ?? '').trim(); return (!s || s.startsWith('http')) ? s : `/@app-assets/Reddit/${s}`; };
 
 type ProfileTabKey = 'posts' | 'comments' | 'about';
@@ -69,6 +71,7 @@ const ProfilePostImageCarousel: React.FC<{ images: string[] }> = ({ images }) =>
 
   React.useEffect(() => () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0; // also on hide (back stack): scrolling must work again when shown
   }, []);
 
   return (
@@ -103,7 +106,6 @@ const ProfilePostImageCarousel: React.FC<{ images: string[] }> = ({ images }) =>
 
 export const ProfilePage: React.FC = () => {
   const s = useAppStrings(strings, stringsEn);
-  const posts = useRedditPosts();
   const { user, postsTable, commentsTable, postVotes, joinedCommunityIds } = useRedditStore(useShallow((st) => ({
     user: st.user,
     postsTable: st.posts,
@@ -115,10 +117,12 @@ export const ProfilePage: React.FC = () => {
   const toggleJoin = useRedditStore((st) => st.toggleJoin);
   const storeDeletePost = useRedditStore((st) => st.deleteOwnPost);
   const location = useLocation();
-  const { bindTap, bindBack, back } = useRedditGestures();
-  const [moreMenuPostId, setMoreMenuPostId] = React.useState<string | null>(null);
-  const [confirmDeletePostId, setConfirmDeletePostId] = React.useState<string | null>(null);
-  const [searchParamsProfile, setSearchParamsProfile] = useSearchParams();
+  const { bindNav, bindBack, bindTap, back } = useRedditGestures();
+  const [searchParamsProfile] = useSearchParams();
+  // The post menu and the delete confirmation live in the URL (?sheet=postMore|deletePost&sheetPostId=).
+  const profileSheet = searchParamsProfile.get('sheet');
+  const moreMenuPostId = profileSheet === 'postMore' ? searchParamsProfile.get('sheetPostId') : null;
+  const confirmDeletePostId = profileSheet === 'deletePost' ? searchParamsProfile.get('sheetPostId') : null;
   const showAccountMenu = searchParamsProfile.get('sheet') === 'account';
 
   const sp = new URLSearchParams(location.search);
@@ -138,6 +142,27 @@ export const ProfilePage: React.FC = () => {
       .filter((post): post is RedditPost => Boolean(post));
   }, [postsTable, user.postIds]);
   const myComments = useMyRedditComments();
+  const {
+    postsById: commentedPosts,
+    error: commentedPostsError,
+    retry: retryCommentedPosts,
+  } = useRedditPostsByIdsQuery(React.useMemo(() => myComments.map((c) => c.postId), [myComments]));
+  const parentIds = React.useMemo(
+    () => [...new Set(myComments.map((c) => c.parentId).filter((id): id is string => Boolean(id)))].sort(),
+    [myComments],
+  );
+  const {
+    data: datasetParents,
+    error: datasetParentsError,
+    retry: retryDatasetParents,
+  } = useDeviceQuery<Record<string, Comment>>(
+    'reddit', 'commentsByIds', { ids: parentIds }, parentIds.length > 0, { catalog: true },
+  );
+  const commentsContextError = commentedPostsError ?? datasetParentsError;
+  const retryCommentsContext = React.useCallback(() => {
+    if (commentedPostsError) retryCommentedPosts();
+    if (datasetParentsError) retryDatasetParents();
+  }, [commentedPostsError, datasetParentsError, retryCommentedPosts, retryDatasetParents]);
 
   const isOwnPost = React.useCallback(
     (postId: string): boolean => {
@@ -184,7 +209,7 @@ export const ProfilePage: React.FC = () => {
   };
 
   const commentFeed = React.useMemo(() => {
-    const postById = new Map(posts.map((p) => [p.id, p]));
+    const postById = new Map(Object.entries(commentedPosts));
     const all = myComments.map((comment) => ({ postId: comment.postId, comment }));
 
     const findContextBody = (postId: string, comment: (typeof all)[number]['comment']): string => {
@@ -193,8 +218,8 @@ export const ProfilePage: React.FC = () => {
 
       // Reply to a comment: show the parent comment body (black text).
       if (comment.parentId) {
-        const parentFromDataset = post.commentsData?.find((x) => x.id === comment.parentId);
-        if (parentFromDataset?.body) return parentFromDataset.body;
+        const parentFromDataset = datasetParents?.[comment.parentId];
+        if (parentFromDataset?.postId === postId && parentFromDataset.body) return parentFromDataset.body;
 
         const parentFromUser = Object.values(commentsTable).find((x) => x && x.postId === postId && x.id === comment.parentId);
         if (parentFromUser?.body) return parentFromUser.body;
@@ -226,7 +251,7 @@ export const ProfilePage: React.FC = () => {
       .sort((a, b) => b.created - a.created);
 
     return rows;
-  }, [commentsTable, myComments, posts]);
+  }, [commentsTable, commentedPosts, datasetParents, myComments]);
 
   return (
     <div className="flex flex-col h-full bg-app-surface">
@@ -265,7 +290,7 @@ export const ProfilePage: React.FC = () => {
             type="button"
             aria-label="More"
             className="w-10 h-10 rounded-full flex items-center justify-center active:bg-white/10"
-            onClick={() => setSearchParamsProfile(p => { p.set('sheet', 'account'); return p; })}
+            {...bindNav(routes.me, { search: { sheet: 'account' }, keep: ['tab'] })}
           >
             <IcMore className="w-5 h-5 text-white" strokeWidth={2} />
           </button>
@@ -307,7 +332,7 @@ export const ProfilePage: React.FC = () => {
                 <button
                   type="button"
                   className="text-[14px] font-semibold text-white/80 active:opacity-80"
-                  {...bindTap('profile.edit.open')}
+                  {...bindNav(routes.meEdit)}
                 >
                   Edit
                 </button>
@@ -375,7 +400,7 @@ export const ProfilePage: React.FC = () => {
                   <div
                     key={t.key}
                     className="flex flex-col items-center cursor-pointer select-none"
-                    {...bindTap('profile.tab.switch', { params: { tab: t.key } })}
+                    {...bindNav(routes.me, { search: { tab: t.key }, replace: true })}
                   >
                     <div className={`py-3 text-[15px] font-bold ${active ? 'text-black' : 'text-gray-400'}`}>
                       {t.label}
@@ -485,7 +510,7 @@ export const ProfilePage: React.FC = () => {
                             <button
                               type="button"
                               aria-label="Post menu"
-                              onClick={() => setMoreMenuPostId(post.id)}
+                              {...bindNav(routes.me, { search: { sheet: 'postMore', sheetPostId: post.id }, keep: ['tab'] })}
                               className="w-8 h-8 rounded-full flex items-center justify-center text-gray-600 active:bg-gray-100"
                             >
                               <IcMoreVert className="w-5 h-5" strokeWidth={2} />
@@ -496,7 +521,7 @@ export const ProfilePage: React.FC = () => {
                         {/* Title */}
                         <h3
                           className="font-bold text-base leading-snug text-black mb-1 cursor-pointer"
-                          {...bindTap('post.comments.open', { params: { postId: post.id } })}
+                          {...bindNav(routes.post, { params: { postId: post.id } })}
                         >
                           {post.title}
                         </h3>
@@ -550,7 +575,7 @@ export const ProfilePage: React.FC = () => {
                           <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              {...bindTap('post.comments.open', { params: { postId: post.id } })}
+                              {...bindNav(routes.post, { params: { postId: post.id } })}
                               className="flex items-center gap-1 border border-app-border rounded-full px-2.5 py-1 bg-app-surface active:bg-gray-50"
                             >
                               <img
@@ -628,6 +653,19 @@ export const ProfilePage: React.FC = () => {
                 </button>
               </div>
 
+              {commentsContextError ? (
+                <div className="mt-4 px-4 py-3 rounded-2xl border border-app-border bg-gray-50 flex items-center justify-between gap-3">
+                  <span className="text-[13px] text-app-text-muted">Failed to load comment context</span>
+                  <button
+                    type="button"
+                    className="px-3.5 py-1 rounded-full bg-[#0045AC] text-white text-[12px] font-bold active:opacity-90 flex-shrink-0"
+                    {...bindTap({ kind: 'action', id: 'reddit.profile.comments.retry' }, { onTrigger: retryCommentsContext })}
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : null}
+
               {commentFeed.length === 0 ? (
                 <div className="px-1 py-16 text-center">
                   <div className="text-[22px] font-black text-app-text">No comments yet</div>
@@ -639,7 +677,7 @@ export const ProfilePage: React.FC = () => {
                     <div
                       key={row.key}
                       className="py-4 cursor-pointer"
-                      {...bindTap('post.comments.open', { params: { postId: row.postId, commentId: row.commentId } })}
+                      {...bindNav(routes.post, { params: { postId: row.postId }, search: { commentId: row.commentId } })}
                     >
                       <div className="text-[16px] font-semibold text-app-text leading-snug line-clamp-2">
                         {row.contextBody}
@@ -716,7 +754,7 @@ export const ProfilePage: React.FC = () => {
         <div className="fixed inset-0 z-[250]">
           <div
             className="absolute inset-0 bg-black/40"
-            onClick={() => setMoreMenuPostId(null)}
+            {...bindBack<HTMLDivElement>()}
           />
           <div
             className="absolute left-0 right-0 bottom-0 bg-app-surface rounded-t-3xl px-4 pt-3 pb-8 shadow-[0_-12px_28px_rgba(0,0,0,0.18)]"
@@ -758,10 +796,7 @@ export const ProfilePage: React.FC = () => {
                 <ProfileMoreMenuItem
                   icon={<IcDelete className="w-5 h-5" strokeWidth={2} />}
                   label="Delete"
-                  onClick={() => {
-                    setMoreMenuPostId(null);
-                    setConfirmDeletePostId(moreMenuPostId);
-                  }}
+                  bind={bindNav(routes.me, { search: { sheet: 'deletePost', sheetPostId: moreMenuPostId }, keep: ['tab'], replace: true })}
                 />
               )}
               <ProfileMoreMenuItem icon={<IcFlag className="w-5 h-5" strokeWidth={2} />} label="Report" />
@@ -776,7 +811,7 @@ export const ProfilePage: React.FC = () => {
         <div className="fixed inset-0 z-[250]">
           <div
             className="absolute inset-0 bg-black/40"
-            onClick={() => back()}
+            {...bindBack<HTMLDivElement>()}
           />
           <div
             className="absolute left-0 right-0 bottom-0 bg-app-surface rounded-t-3xl shadow-[0_-12px_28px_rgba(0,0,0,0.18)]"
@@ -790,7 +825,7 @@ export const ProfilePage: React.FC = () => {
                 type="button"
                 aria-label="Close"
                 className="w-9 h-9 rounded-full bg-gray-100 flex items-center justify-center active:bg-gray-200"
-                onClick={() => back()}
+                {...bindBack<HTMLButtonElement>()}
               >
                 <IcClose className="w-5 h-5 text-gray-600" strokeWidth={2} />
               </button>
@@ -801,7 +836,7 @@ export const ProfilePage: React.FC = () => {
               <AccountMenuItem
                 icon={<IcSettings className="w-5 h-5" strokeWidth={2} />}
                 label={s.profile_settings}
-                triggerProps={bindTap('profile.settings.open')}
+                triggerProps={bindNav(routes.meSettings)}
               />
               <AccountMenuItem
                 icon={<IcUser className="w-5 h-5" strokeWidth={2} />}
@@ -865,17 +900,19 @@ export const ProfilePage: React.FC = () => {
             <div className="px-5 pb-5 pt-5 flex gap-4">
               <button
                 type="button"
-                onClick={() => setConfirmDeletePostId(null)}
+                {...bindBack()}
                 className="flex-1 h-12 rounded-full bg-gray-200 text-gray-600 font-bold"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  deletePost(confirmDeletePostId);
-                  setConfirmDeletePostId(null);
-                }}
+                {...bindTap({ kind: 'action', id: 'profile.post.delete.confirm' }, {
+                  onTrigger: () => {
+                    deletePost(confirmDeletePostId);
+                    back();
+                  },
+                })}
                 className="flex-1 h-12 rounded-full bg-[#E11D48] text-white font-bold"
               >
                 Delete
@@ -891,11 +928,11 @@ export const ProfilePage: React.FC = () => {
 const ProfileMoreMenuItem: React.FC<{
   icon: React.ReactNode;
   label: string;
-  onClick?: () => void;
-}> = ({ icon, label, onClick }) => (
+  bind?: React.HTMLAttributes<HTMLElement>;
+}> = ({ icon, label, bind }) => (
   <button
     type="button"
-    onClick={onClick ?? (() => {})}
+    {...bind}
     className="w-full flex items-center gap-4 px-4 py-3 text-left active:bg-gray-50"
   >
     <div className="w-6 h-6 flex items-center justify-center text-gray-800">{icon}</div>

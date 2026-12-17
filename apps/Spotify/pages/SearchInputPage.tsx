@@ -11,9 +11,11 @@ import { setJsonpCallback, removeJsonpCallback, type ITunesResponse, type ITunes
 import { TrackMenuSheet } from '../components/TrackMenuSheet';
 import { AddToPlaylistSheet } from '../components/AddToPlaylistSheet';
 import { localizeSpotifyText } from '../utils/localizeSpotifyText';
-import { loadSearchResults } from '../data/loader';
+import { loadSearchResultByQuery } from '../data/loader';
 import { openSaveLocation } from '../components/LikedToast';
 import { inferLargeArtworkUrl } from '../utils/artwork';
+import { base36, nextStream } from '../../../os/RandomService';
+import { routes } from '../routes';
 
 const FILTER_CHIPS = ['歌曲', '歌单', '专辑', '播客', '视频', '艺人'];
 
@@ -23,7 +25,7 @@ function toTrackFromItunes(result: any): SpotifyTrack {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return {
-    id: `it_${String(result?.trackId ?? result?.collectionId ?? Math.random())}`,
+    id: `it_${String(result?.trackId ?? result?.collectionId ?? base36(nextStream('spotify.itunesTrack'), 10))}`,
     title: String(result?.trackName ?? ''),
     artist: String(result?.artistName ?? ''),
     cover: String(result?.artworkUrl100 ?? ''),
@@ -36,9 +38,10 @@ export const SearchInputPage: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
   const [searchParams, setSearchParams] = useSearchParams();
-  const { bindBack, bindTap, go, back } = useSpotifyGestures();
+  const { bindBack, bindTap, nav, back, bindNav } = useSpotifyGestures();
   const s = useSpotifyStrings();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const didFocusInput = useRef(false);
   const currentTrack = useSpotifyStore(state => state.currentTrack);
   const playTrack = useSpotifyStore(state => state.playTrack);
   const addToQueue = useSpotifyStore(state => state.addToQueue);
@@ -133,16 +136,15 @@ export const SearchInputPage: React.FC = () => {
     const query = searchTermRef.current.trim();
     if (!query) return;
 
-    const batchId = `${TimeService.now()}_${Math.floor(Math.random() * 10000)}`;
+    const batchId = `${TimeService.now()}_${base36(nextStream('spotify.searchBatch'), 6)}`;
     lastCallbackRef.current = batchId;
     cleanupPendingRequests();
     setResults([]);
     setLoading(true);
 
-    const offlineMap = await loadSearchResults().catch(() => null);
+    const offlineEntry = await loadSearchResultByQuery(query).catch(() => null);
     if (lastCallbackRef.current !== batchId) return;
 
-    const offlineEntry = offlineMap?.[query.toLowerCase()];
     if (offlineEntry && (offlineEntry.songs.length > 0 || offlineEntry.artists.length > 0 || offlineEntry.albums.length > 0)) {
       const { songs: offlineSongs, artists: offlineArtists, albums: offlineAlbums } = offlineEntry;
       console.log(
@@ -280,6 +282,8 @@ export const SearchInputPage: React.FC = () => {
   }, [activeFilter, cleanupPendingRequests, removePendingCallback, setSearchResults]);
 
   useEffect(() => {
+    if (didFocusInput.current) return;
+    didFocusInput.current = true;
     inputRef.current?.focus();
   }, []);
 
@@ -329,7 +333,6 @@ export const SearchInputPage: React.FC = () => {
             </div>
             <input
               ref={inputRef}
-              autoFocus
               type="text"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
@@ -395,7 +398,7 @@ export const SearchInputPage: React.FC = () => {
                           {artistResults.slice(0, 3).map((artist: any) => (
                             <div
                               key={artist.artistId}
-                              {...bindTap('artist.open', { params: { name: String(artist.artistName) } })}
+                              {...bindNav(routes.artist, { params: { name: String(artist.artistName) } })}
                               className="mx-[-8px] flex cursor-pointer items-center justify-between rounded-md p-2 hover:bg-white/10"
                             >
                               <div className="flex items-center gap-3">
@@ -408,10 +411,14 @@ export const SearchInputPage: React.FC = () => {
                                 </div>
                               </div>
                               <button
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  toggleFollowArtist(artist.artistName);
-                                }}
+                                {...bindTap(
+                                  { kind: 'action', id: 'artist.follow.toggle' },
+                                  {
+                                    params: { artist: String(artist.artistName ?? ''), to: !isFollowed(artist.artistName) },
+                                    stopPropagation: true,
+                                    onTrigger: () => toggleFollowArtist(artist.artistName),
+                                  },
+                                )}
                                 className={`rounded-full border px-4 py-1.5 text-sm font-bold ${
                                   isFollowed(artist.artistName) ? 'border-white text-white' : 'border-gray-500 text-white'
                                 }`}
@@ -422,7 +429,7 @@ export const SearchInputPage: React.FC = () => {
                           ))}
                           {showInferredArtistCard && (
                             <div
-                              {...bindTap('artist.open', { params: { name: topArtistName } })}
+                              {...bindNav(routes.artist, { params: { name: topArtistName } })}
                               className="mx-[-8px] flex cursor-pointer items-center justify-between rounded-md p-2 hover:bg-white/10"
                             >
                               <div className="flex items-center gap-3">
@@ -435,10 +442,14 @@ export const SearchInputPage: React.FC = () => {
                                 </div>
                               </div>
                               <button
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  toggleFollowArtist(topArtistName);
-                                }}
+                                {...bindTap(
+                                  { kind: 'action', id: 'artist.follow.toggle' },
+                                  {
+                                    params: { artist: String(topArtistName ?? ''), to: !isFollowed(topArtistName) },
+                                    stopPropagation: true,
+                                    onTrigger: () => toggleFollowArtist(topArtistName),
+                                  },
+                                )}
                                 className={`rounded-full border px-4 py-1.5 text-sm font-bold ${
                                   isFollowed(topArtistName) ? 'border-white text-white' : 'border-gray-500 text-white'
                                 }`}
@@ -462,7 +473,7 @@ export const SearchInputPage: React.FC = () => {
                               {albumResults.slice(0, 6).map((album: any) => (
                                 <div
                                   key={album.collectionId}
-                                  {...bindTap('playlist.open', { params: { id: String(album.collectionId) } })}
+                                  {...bindNav(routes.playlist, { params: { id: String(album.collectionId) } })}
                                   className="w-36 flex-shrink-0 cursor-pointer"
                                 >
                                   <div className="mb-2 h-36 w-36 overflow-hidden rounded bg-gray-800">
@@ -481,7 +492,7 @@ export const SearchInputPage: React.FC = () => {
                             albumResults.map((album: any) => (
                               <div
                                 key={album.collectionId}
-                                {...bindTap('playlist.open', { params: { id: String(album.collectionId) } })}
+                                {...bindNav(routes.playlist, { params: { id: String(album.collectionId) } })}
                                 className="mx-[-8px] flex cursor-pointer items-center justify-between rounded-md p-2 hover:bg-white/10"
                               >
                                 <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -506,9 +517,9 @@ export const SearchInputPage: React.FC = () => {
                       )}
 
                       {showSongs &&
-                        songResults.map((track: any) => (
+                        songResults.map((track: any, index: number) => (
                           <div
-                            key={String(track.trackId || track.id || Math.random())}
+                            key={String(track.trackId || track.id || `idx-${index}`)}
                             {...bindTap(
                               { kind: 'action', id: 'search.track.play' },
                               {
@@ -539,26 +550,35 @@ export const SearchInputPage: React.FC = () => {
                             </div>
                             <div className="flex items-center gap-5 pl-2 text-gray-400">
                               <button
-                                {...bindTap('search.input.trackMenu.open', {
-                                  params: { trackId: String(track.trackId || track.id) },
-                                  stopPropagation: true,
-                                })}
+                                {...bindNav(routes.searchInput, { search: { sheet: 'track_menu', trackId: String(track.trackId || track.id) }, keep: ['q'], stopPropagation: true })}
                                 className="hover:text-white"
                               >
                                 <IcMoreVertical size={22} />
                               </button>
                               <button
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  const normalizedTrack: SpotifyTrack =
-                                    track.source === 'local' && track._track ? track._track : toTrackFromItunes(track);
-                                  const alreadyLiked = isLiked(normalizedTrack.id, normalizedTrack);
-                                  if (alreadyLiked) {
-                                    openSaveLocation(normalizedTrack, setSearchParams);
-                                    return;
-                                  }
-                                  toggleLike(normalizedTrack);
-                                }}
+                                {...bindTap(
+                                  { kind: 'action', id: 'track.like.toggle' },
+                                  {
+                                    params: {
+                                      trackId: String(track.trackId || track.id),
+                                      to: !isLiked(String(track.trackId || track.id), {
+                                        title: String(track.trackName || track.title || ''),
+                                        artist: String(track.artistName || track.artist || ''),
+                                      }),
+                                    },
+                                    stopPropagation: true,
+                                    onTrigger: () => {
+                                      const normalizedTrack: SpotifyTrack =
+                                        track.source === 'local' && track._track ? track._track : toTrackFromItunes(track);
+                                      const alreadyLiked = isLiked(normalizedTrack.id, normalizedTrack);
+                                      if (alreadyLiked) {
+                                        openSaveLocation(normalizedTrack, setSearchParams);
+                                        return;
+                                      }
+                                      toggleLike(normalizedTrack);
+                                    },
+                                  },
+                                )}
                                 className="hover:text-white"
                               >
                                 {isLiked(String(track.trackId || track.id), {
@@ -603,15 +623,11 @@ export const SearchInputPage: React.FC = () => {
               back();
             },
           }}
-          addToPlaylistProps={bindTap('search.input.addPlaylist.open', {
-            params: { trackId: menuTrack.id },
-            stopPropagation: true,
-            beforeTrigger: () => {
+          addToPlaylistProps={bindNav(routes.searchInput, { search: { sheet: 'add_playlist', trackId: menuTrack.id }, keep: ['q'], replace: true, stopPropagation: true, beforeTrigger: () => {
               setAddPlaylistTitleVariant(
                 isLiked(menuTrack.id, menuTrack) ? 'saveLocation' : 'default',
               );
-            },
-          })}
+            } })}
           createJamProps={{ onClick: () => back() }}
           addToQueueProps={{
             onClick: () => {
@@ -620,8 +636,8 @@ export const SearchInputPage: React.FC = () => {
               back();
             },
           }}
-          goToAlbumProps={bindTap('playlist.open', { params: { id: String(menuTrack.id) } })}
-          goToArtistProps={bindTap('artist.open', { params: { name: String(menuTrack.artist) } })}
+          goToAlbumProps={bindNav(routes.playlist, { params: { id: String(menuTrack.id) } })}
+          goToArtistProps={bindNav(routes.artist, { params: { name: String(menuTrack.artist) } })}
         />
       )}
 
@@ -629,6 +645,7 @@ export const SearchInputPage: React.FC = () => {
         <AddToPlaylistSheet
           isOpen={showAddPlaylist}
           track={menuTrack}
+          dismissOnCreate
           titleVariant={addPlaylistTitleVariant}
           backdropProps={bindBack({ stopPropagation: true })}
           onSelect={() => {}}

@@ -8,6 +8,8 @@ import { useAlipayGestures } from '../hooks/useAlipayGestures';
 import type { AlipayBankCard } from '../types';
 import { useLocale } from '@/apps/Alipay/locale';
 import { localizeBankName } from '../utils/localizeBankName';
+import { digits, nextStream } from '../../../os/RandomService';
+import { routes } from '../routes';
 
 function maskPhone(phone: string): string {
   const p = String(phone || '').replace(/\s/g, '');
@@ -36,25 +38,21 @@ function generate19Digits(bankName: string): string {
     农业银行: '622848',
   };
   const prefix = Object.entries(prefixMap).find(([k]) => bankName.includes(k))?.[1] || '622848';
-  const digits = '0123456789';
-  let mid = '';
-  for (let i = 0; i < 9; i++) mid += digits[Math.floor(Math.random() * 10)];
-  let last4 = '';
-  for (let i = 0; i < 4; i++) last4 += digits[Math.floor(Math.random() * 10)];
-  return `${prefix}${mid}${last4}`;
+  return `${prefix}${digits(nextStream('alipay.cardNumber'), 13)}`;
 }
 
 const RECHARGE_RETURN_PATH = '/balance/recharge';
 const MULTI_RECHARGE_RETURN_PATH = '/balance/recharge?modal=multi';
 
 export const AddBankCardVerifyPage: React.FC = () => {
-  const { bindBack, go, back } = useAlipayGestures();
+  const { bindBack, bindNav, bindTap, nav, back } = useAlipayGestures();
   const s = useAlipayStrings();
   const locale = useLocale();
   const isEnglish = locale === 'en';
   const [searchParams] = useSearchParams();
   const { userInfo, addBankCard } = useAlipayStore();
-  const [showExitDialog, setShowExitDialog] = React.useState(false);
+  // The exit dialog lives in the URL (?dialog=exit, the card fields kept): system back closes it.
+  const showExitDialog = searchParams.get('dialog') === 'exit';
   const [addedCard, setAddedCard] = React.useState<AlipayBankCard | null>(null);
 
   const bankName = searchParams.get('bankName') || '银行卡';
@@ -118,20 +116,18 @@ export const AddBankCardVerifyPage: React.FC = () => {
       available: returnTo && returnTo.includes('/balance/recharge') ? 50000 : 1000,
     });
     setAddedCard(card);
-  }, [code, expectedCode, addBankCard, bankName, resolvedCardNumber, returnTo, go]);
+  }, [code, expectedCode, addBankCard, bankName, resolvedCardNumber, returnTo, nav]);
 
   const handleDone = () => {
     if (returnTo === MULTI_RECHARGE_RETURN_PATH) {
-      go('bankCards.add.verify.doneReturnMulti', {}, { popTo: MULTI_RECHARGE_RETURN_PATH });
+      nav.replace(routes.balanceRecharge, {}, { search: { modal: 'multi' }, popTo: MULTI_RECHARGE_RETURN_PATH });
       return;
     }
     if (returnTo === RECHARGE_RETURN_PATH) {
-      go('bankCards.add.verify.doneReturnRecharge', {}, { popTo: RECHARGE_RETURN_PATH });
+      nav.replace(routes.balanceRecharge, {}, { popTo: RECHARGE_RETURN_PATH });
       return;
     }
-    go('bankCards.add.verify.done', {}, {
-      popTo: ['/settings/payment/bank-cards', '/bank-cards'],
-    });
+    nav.replace(routes.bankCards, {}, { search: { toast: 'card_added' }, popTo: ['/settings/payment/bank-cards', '/bank-cards'] });
   };
 
   if (addedCard) {
@@ -139,7 +135,7 @@ export const AddBankCardVerifyPage: React.FC = () => {
     return (
       <div className="bg-app-bg h-full w-full flex flex-col pt-10">
         <div className="px-4 py-3 flex items-center justify-end flex-shrink-0">
-          <button onClick={handleDone} className="text-sm text-gray-900 active:opacity-70">{s.add_bank_card_verify_done}</button>
+          <button {...bindTap({ kind: 'action', id: 'bankCardVerify.done' }, { onTrigger: handleDone })} className="text-sm text-gray-900 active:opacity-70">{s.add_bank_card_verify_done}</button>
         </div>
 
         <div className="flex flex-col items-center px-6 pt-8 pb-10">
@@ -190,7 +186,7 @@ export const AddBankCardVerifyPage: React.FC = () => {
     <div className="bg-app-bg h-full w-full flex flex-col pt-10">
       <div className="fixed top-0 left-0 right-0 h-10 bg-app-bg z-10 pointer-events-none"></div>
       <div className="sticky top-0 z-20 bg-app-bg px-4 pt-4 pb-3 flex items-center justify-between">
-        <button onClick={() => setShowExitDialog(true)} className="p-1 -ml-1 active:opacity-70">
+        <button {...bindNav(routes.bankCardsAddVerify, { search: { dialog: 'exit' }, keep: [...searchParams.keys()] })} className="p-1 -ml-1 active:opacity-70">
           <IcNavBack size={24} className="text-gray-800" />
         </button>
         <span className="text-lg font-medium text-gray-900">{s.add_bank_card_verify_title}</span>
@@ -253,7 +249,7 @@ export const AddBankCardVerifyPage: React.FC = () => {
             <button
               className={`active:opacity-70 ${counter > 0 ? 'text-gray-400' : 'text-app-primary'}`}
               disabled={counter > 0}
-              onClick={() => sendCode()}
+              {...(counter > 0 ? {} : bindTap({ kind: 'action', id: 'bankCardVerify.code.resend' }, { onTrigger: () => sendCode() }))}
             >
               {counter > 0 ? s.add_bank_card_verify_resend.replace('{seconds}', String(counter)) : s.add_bank_card_verify_resend_idle}
             </button>
@@ -264,8 +260,9 @@ export const AddBankCardVerifyPage: React.FC = () => {
       </div>
 
       {showExitDialog && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-10" onClick={() => setShowExitDialog(false)}>
-          <div className="bg-white rounded-2xl w-full max-w-[300px] overflow-hidden" onClick={e => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center px-10">
+          <div className="absolute inset-0 bg-black/60" {...bindBack()} />
+          <div className="relative bg-white rounded-2xl w-full max-w-[300px] overflow-hidden">
             <div className="px-6 pt-6 pb-4">
               <div className="text-center text-base font-medium text-gray-900 mb-3">{s.add_bank_card_verify_hint_title}</div>
               <div className="text-sm text-gray-600 leading-relaxed">{s.add_bank_card_verify_slow_sms}</div>
@@ -273,13 +270,13 @@ export const AddBankCardVerifyPage: React.FC = () => {
             <div className="flex border-t border-gray-100">
               <button
                 className="flex-1 py-3 text-sm text-gray-600 active:bg-gray-50 border-r border-gray-100"
-                onClick={() => { setShowExitDialog(false); back(); }}
+                {...bindTap({ kind: 'action', id: 'bankCardVerify.exit.confirm' }, { onTrigger: () => back(2) })}
               >
                 {s.add_bank_card_verify_exit}
               </button>
               <button
                 className="flex-1 py-3 text-sm text-app-primary font-medium active:bg-blue-50"
-                onClick={() => setShowExitDialog(false)}
+                {...bindBack()}
               >
                 {s.add_bank_card_verify_continue}
               </button>

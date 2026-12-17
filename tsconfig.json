@@ -42,7 +42,9 @@
     "apps/**/*.tsx",
     "apps/**/*.d.ts",
     "system/**/*.ts",
-    "system/**/*.tsx"
+    "system/**/*.tsx",
+    "device/**/*.ts",
+    "scripts/vite/**/*.ts"
   ],
   "exclude": [
     "node_modules",

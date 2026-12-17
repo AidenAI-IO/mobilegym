@@ -494,6 +494,11 @@ export const strings = {
   popular_slimming_outfits: '大家都在搜: "显瘦穿搭"',
   slimming_outfits: '显瘦穿搭',
   which_in_app_notification_banners_to_receive: '接收哪些类型的App内通知横幅',
+  edit_title_prefix: '编辑',
+  save: '保存',
+  change_cover: '更换背景',
+  change_avatar: '更换头像',
+  name_rule: '请设置2-24个字符，不包括@<>/等无效字符。',
   enter_new_image_url: '请输入新的图片URL',
   shanghai: '上海',
   k: '万',
@@ -546,6 +551,8 @@ export const strings = {
   followed: '已关注',
   everyone_searching: '大家都在搜: "显瘦穿搭"',
   english: 'English',
+  load_failed: '加载失败，请重试',
+  retry: '重试',
 } as const;
 
 export type StringKey = keyof typeof strings;

@@ -1,3 +1,4 @@
+import { useLocation } from 'react-router-dom';
 import React, { useState } from 'react';
 import { IcClose, IcExpand, IcCollapse, IcLinkSimple, IcImage, IcPlayCircle, IcList, IcSend, IcSearch, IcShield, IcTag } from '../res/icons';
 import { useRedditGestures } from '../hooks/useRedditGestures';
@@ -5,7 +6,9 @@ import { useRedditStore } from '../state';
 import { useShallow } from 'zustand/react/shallow';
 import * as MediaService from '../../../os/MediaService';
 import * as TimeService from '../../../os/TimeService';
+import { useSubmitOnce } from '../../../os/hooks/useSubmitOnce';
 import { getUserAvatar } from '../utils/userIdentity';
+import { routes } from '../routes';
 
 /* ── flair data per community ── */
 const COMMUNITY_FLAIRS: Record<string, string[]> = {
@@ -187,13 +190,15 @@ const AddTagsSheet: React.FC<{
 
 /* ── CreatePage ── */
 export const CreatePage: React.FC = () => {
-  const { bindBack, bindTap, back } = useRedditGestures();
+  const { bindBack, bindNav, back } = useRedditGestures();
   const { createDraft, user } = useRedditStore(useShallow((s) => ({ createDraft: s.createDraft, user: s.user })));
   const storeAddFlair = useRedditStore((s) => s.addFlair);
   const storeCreatePost = useRedditStore((s) => s.createPost);
+  const submitOnce = useSubmitOnce();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [showTagSheet, setShowTagSheet] = useState(false);
+  // The tags & flair sheet lives in the URL (?sheet=tags): system back closes it.
+  const showTagSheet = new URLSearchParams(useLocation().search).get('sheet') === 'tags';
   const [imageUris, setImageUris] = useState<string[]>([]);
   const [pickingImage, setPickingImage] = useState(false);
 
@@ -225,13 +230,13 @@ export const CreatePage: React.FC = () => {
     if (flair) {
       storeAddFlair(flair);
     }
-    setShowTagSheet(false);
+    back();
   };
 
   const handlePost = () => {
     if (!canPost) return;
     const id = `user_post_${TimeService.now()}`;
-    storeCreatePost({
+    void submitOnce(() => storeCreatePost({
       id,
       subreddit: selectedCommunity?.name ?? 'r/self',
       subredditIcon: undefined,
@@ -247,8 +252,7 @@ export const CreatePage: React.FC = () => {
       shares: 0,
       isAd: false,
       commentsData: [],
-    });
-    back();
+    }), back);
   };
 
   return (
@@ -277,7 +281,7 @@ export const CreatePage: React.FC = () => {
         {/* Community selector row */}
         <div className="flex items-center mb-4">
           <button
-            {...bindTap('create.community.open')}
+            {...bindNav(routes.createCommunity)}
             className="flex items-center gap-2 bg-gray-100 rounded-full px-4 py-2"
           >
             {selectedCommunity ? (
@@ -337,7 +341,7 @@ export const CreatePage: React.FC = () => {
         <div className="mb-5">
           <button
             className="flex items-center bg-gray-200 rounded-full px-4 py-2"
-            onClick={() => selectedCommunity && setShowTagSheet(true)}
+            {...(selectedCommunity ? bindNav(routes.create, { search: { sheet: 'tags' } }) : {})}
           >
             <span className="text-sm font-bold text-gray-600">
               Add tags & flair (optional)
@@ -418,7 +422,7 @@ export const CreatePage: React.FC = () => {
           communityName={selectedCommunity.name}
           existingFlairs={selectedFlairs}
           onApply={handleApplyFlair}
-          onClose={() => setShowTagSheet(false)}
+          onClose={() => back()}
         />
       )}
     </div>

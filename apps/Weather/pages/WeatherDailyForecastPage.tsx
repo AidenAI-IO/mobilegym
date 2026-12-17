@@ -8,6 +8,7 @@ import {
 } from '../services/weatherService';
 import type { AirQualityForecastDay } from '../types';
 import { useWeatherStore } from '../state';
+import { useWeatherEntries } from '../data/loader';
 import { IcNavBack } from '../res/icons';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
@@ -145,26 +146,37 @@ function resolveAirQualityColor(category: string) {
 }
 
 const WeatherDailyForecastPage: React.FC = () => {
-  const { bindBack } = useWeatherGestures();
+  const { bindBack, bindTap } = useWeatherGestures();
   const s = useAppStrings(strings, stringsEn);
   const [searchParams] = useSearchParams();
   const weatherState = useWeatherStore();
+  const { data: resolvedEntries, loading: entriesLoading, error: entriesError, retry: retryEntries } = useWeatherEntries();
   const { tempUnit, windUnit } = weatherState.settings;
   const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [airForecastDays, setAirForecastDays] = useState<AirQualityForecastDay[]>([]);
 
   const activeCityId = searchParams.get('cityId') ?? weatherState.selectedCityId;
   const storedEntry = weatherState.bundlesByCityId[activeCityId];
+  const resolvedEntry = activeCityId === 'located' && !storedEntry ? undefined : resolvedEntries?.[activeCityId];
   const cityDef = activeCityId === 'located' ? null : WEATHER_CITY_BY_ID[activeCityId];
-  const bundle = storedEntry?.bundle ?? null;
-  const historicalYesterday = storedEntry?.historicalYesterday;
-  const lonLat = storedEntry?.lonLat ?? (cityDef ? `${cityDef.lon},${cityDef.lat}` : null);
+  const bundle = resolvedEntry?.bundle ?? storedEntry?.bundle ?? null;
+  const historicalYesterday =
+    storedEntry?.historicalYesterday !== undefined
+      ? storedEntry.historicalYesterday
+      : resolvedEntry?.historicalYesterday;
+  const lonLat =
+    storedEntry?.lonLat ??
+    resolvedEntry?.lonLat ??
+    (cityDef ? `${cityDef.lon},${cityDef.lat}` : null);
 
   useEffect(() => {
     if (bundle || activeCityId === 'located' || !cityDef) return;
 
     let cancelled = false;
     setFetching(true);
+    setFetchError(false);
 
     (async () => {
       try {
@@ -181,6 +193,7 @@ const WeatherDailyForecastPage: React.FC = () => {
         }), true);
       } catch (error) {
         console.error('Failed to fetch daily forecast page bundle', error);
+        if (!cancelled) setFetchError(true);
       } finally {
         if (!cancelled) setFetching(false);
       }
@@ -189,10 +202,10 @@ const WeatherDailyForecastPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeCityId, bundle, cityDef]);
+  }, [activeCityId, bundle, cityDef, retryTick]);
 
   useEffect(() => {
-    if (!lonLat) return;
+    if (!lonLat || resolvedEntry?.airQualityForecast) return;
 
     let cancelled = false;
     (async () => {
@@ -208,7 +221,7 @@ const WeatherDailyForecastPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeCityId, lonLat]);
+  }, [activeCityId, lonLat, resolvedEntry?.airQualityForecast]);
 
   useEffect(() => {
     if (!lonLat || !storedEntry || historicalYesterday !== undefined) return;
@@ -240,8 +253,12 @@ const WeatherDailyForecastPage: React.FC = () => {
     if (!forecastDays.length) return [];
     return historicalYesterday ? [historicalYesterday, ...forecastDays] : forecastDays;
   }, [bundle, historicalYesterday]);
-  const airForecastByDate = useMemo(() => buildAirForecastMap(airForecastDays), [airForecastDays]);
-  const todayDateKey = useMemo(() => toLocalDateKey(TimeService.now()), []);
+  const effectiveAirForecast = resolvedEntry?.airQualityForecast ?? airForecastDays;
+  const airForecastByDate = useMemo(() => buildAirForecastMap(effectiveAirForecast), [effectiveAirForecast]);
+  const todayDateKey = useMemo(
+    () => toLocalDateKey(weatherState.clock?.nowMs ?? TimeService.now()),
+    [weatherState.clock?.nowMs],
+  );
 
   const chart = useMemo(() => {
     if (!days.length) {
@@ -268,7 +285,13 @@ const WeatherDailyForecastPage: React.FC = () => {
     };
   }, [days, tempUnit]);
 
-  const isLoading = fetching || (!bundle && activeCityId !== 'located' && !!cityDef);
+  const hasError = !bundle && !fetching && !entriesLoading && (Boolean(entriesError) || fetchError);
+  const isLoading = !hasError && (fetching || entriesLoading || (!bundle && activeCityId !== 'located' && !!cityDef));
+  const handleRetryForecast = () => {
+    setFetchError(false);
+    setRetryTick((n) => n + 1);
+    retryEntries();
+  };
 
   return (
     <div
@@ -297,6 +320,17 @@ const WeatherDailyForecastPage: React.FC = () => {
 
         {isLoading ? (
           <div className="h-64 flex items-center justify-center text-black/45">{s.loading}</div>
+        ) : hasError ? (
+          <div className="h-64 flex flex-col items-center justify-center gap-3 text-black/55">
+            <div>{s.load_failed}</div>
+            <button
+              type="button"
+              {...bindTap<HTMLButtonElement>({ kind: 'action', id: 'weather.dailyForecast.retry' }, { onTrigger: handleRetryForecast })}
+              className="px-5 py-2 rounded-full bg-black/10 text-black/80 text-sm font-medium active:bg-black/15"
+            >
+              {s.retry}
+            </button>
+          </div>
         ) : !days.length ? (
           <div className="h-64 flex items-center justify-center text-black/45">{s.unknown_city}</div>
         ) : (

@@ -18,6 +18,7 @@ import {
   recordMatchesBillFilters,
   type BillFilterValues,
 } from '../utils/bills';
+import { routes } from '../routes';
 
 const MONTH_LABELS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -52,12 +53,12 @@ const formatMonthLabel = (year: number, month: number, currentYear: number, mont
 
 const RecordRow: React.FC<{ record: AlipayTransferRecord; isEnglish: boolean }> = ({ record, isEnglish }) => {
   const s = useAlipayStrings();
-  const { bindTap } = useAlipayGestures();
+  const { bindNav, nav } = useAlipayGestures();
 
   return (
     <button
       key={record.id}
-      {...bindTap<HTMLButtonElement>('bill.detail.open', { params: { id: record.id } })}
+      {...bindNav(routes.billDetail, { params: { id: record.id } })}
       className="flex w-full items-center justify-between border-b border-gray-100 px-4 py-4 text-left last:border-b-0"
     >
       <div className="flex min-w-0 items-center">
@@ -91,8 +92,8 @@ export const BillsPage: React.FC = () => {
   const isEnglish = useLocale() === 'en';
   const [searchParams] = useSearchParams();
   const transferRecords = useAlipayStore(state => state.transferRecords);
-  const { bindTap, bindBack, go } = useAlipayGestures();
-  const [isMonthPickerOpen, setIsMonthPickerOpen] = React.useState(false);
+  const { bindNav, bindBack, bindTap, nav } = useAlipayGestures();
+  // The month picker lives in the URL (?modal=month): system back closes it.
   const now = TimeService.getDate();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1;
@@ -114,28 +115,29 @@ export const BillsPage: React.FC = () => {
   const bindBillTab = (filterId: AlipayBillQuickFilterId | null) => {
     switch (filterId) {
       case null:
-        return bindTap<HTMLButtonElement>('bill.tab.all');
+        return bindNav(routes.bill, { search: { quickFilters: null }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'expense':
-        return bindTap<HTMLButtonElement>('bill.tab.expense');
+        return bindNav(routes.bill, { search: { quickFilters: 'expense' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'transfer':
-        return bindTap<HTMLButtonElement>('bill.tab.transfer');
+        return bindNav(routes.bill, { search: { quickFilters: 'transfer' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'refund':
-        return bindTap<HTMLButtonElement>('bill.tab.refund');
+        return bindNav(routes.bill, { search: { quickFilters: 'refund' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'order':
-        return bindTap<HTMLButtonElement>('bill.tab.order');
+        return bindNav(routes.bill, { search: { quickFilters: 'order' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'offline':
-        return bindTap<HTMLButtonElement>('bill.tab.offline');
+        return bindNav(routes.bill, { search: { quickFilters: 'offline' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'topUp':
-        return bindTap<HTMLButtonElement>('bill.tab.topUp');
+        return bindNav(routes.bill, { search: { quickFilters: 'topUp' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'shopping':
-        return bindTap<HTMLButtonElement>('bill.tab.shopping');
+        return bindNav(routes.bill, { search: { quickFilters: 'shopping' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       case 'merchantCollection':
-        return bindTap<HTMLButtonElement>('bill.tab.merchantCollection');
+        return bindNav(routes.bill, { search: { quickFilters: 'merchantCollection' }, keep: ['minAmount', 'maxAmount', 'categories'], replace: true });
       default:
         return {};
     }
   };
 
+  const isMonthPickerOpen = searchParams.get('modal') === 'month';
   const isFilterOpen = searchParams.get('modal') === 'filter';
   const appliedFilters = React.useMemo<BillFilterValues>(() => ({
     quickFilter: (searchParams.get('quickFilters') as AlipayBillQuickFilterId) || null,
@@ -199,18 +201,23 @@ export const BillsPage: React.FC = () => {
   }, [currentYear, groups, isEnglish, s.month_suffix]);
 
   const pickerJustOpened = React.useRef(false);
+  // The wheels are positioned once, when the picker opens. Re-positioning on
+  // every selection change would yank a wheel back mid-swipe and leave the
+  // selection one row behind where the wheel snaps.
+  const pickerOpenedAt = React.useRef({ year: currentYear, month: currentMonth });
   React.useEffect(() => {
     if (!isMonthPickerOpen) {
       pickerJustOpened.current = false;
       return;
     }
     pickerJustOpened.current = true;
+    const { year, month } = pickerOpenedAt.current;
     requestAnimationFrame(() => {
-      yearRef.current?.scrollTo({ top: Math.max(0, yearOptions.indexOf(selectedYear)) * 36, behavior: 'instant' });
-      monthRef.current?.scrollTo({ top: Math.max(0, monthOptions.indexOf(selectedMonth)) * 36, behavior: 'instant' });
+      yearRef.current?.scrollTo({ top: Math.max(0, yearOptions.indexOf(year)) * 36, behavior: 'instant' });
+      monthRef.current?.scrollTo({ top: Math.max(0, monthOptions.indexOf(month)) * 36, behavior: 'instant' });
       setTimeout(() => { pickerJustOpened.current = false; }, 350);
     });
-  }, [isMonthPickerOpen, monthOptions, selectedMonth, selectedYear, yearOptions]);
+  }, [isMonthPickerOpen, monthOptions, yearOptions]);
 
   const hasPrimaryCard = primaryMonthList.length > 0;
 
@@ -266,25 +273,20 @@ export const BillsPage: React.FC = () => {
     const params: Record<string, string> = {};
     if (values.minAmount) params.minAmount = values.minAmount;
     if (values.maxAmount) params.maxAmount = values.maxAmount;
-    if (values.quickFilter) params.quickFilters = values.quickFilter;
     if (values.category) params.categories = values.category;
-    go('bill.filter.apply', params);
+    nav.replace(routes.bill, {}, { search: { minAmount: params.minAmount, maxAmount: params.maxAmount, categories: params.categories, quickFilters: values.quickFilter || undefined } });
   };
 
-  const closeFilter = () => {
-    go('bill.filter.close');
-  };
-
-  const openMonthPickerFor = (year: number, month: number) => {
-    pickerJustOpened.current = true;
-    setSelectedYear(year);
-    setSelectedMonth(month);
-    setIsMonthPickerOpen(true);
-  };
-
-  const openMonthPicker = () => {
-    openMonthPickerFor(currentYear, currentMonth);
-  };
+  const bindMonthPicker = (year: number, month: number) => bindNav(routes.bill, {
+    search: { modal: 'month' },
+    keep: ['minAmount', 'maxAmount', 'categories', 'quickFilters'],
+    beforeTrigger: () => {
+      pickerJustOpened.current = true;
+      pickerOpenedAt.current = { year, month };
+      setSelectedYear(year);
+      setSelectedMonth(month);
+    },
+  });
 
   const renderMonthCard = (monthKey: string, records: AlipayTransferRecord[], label: string, isPrimary: boolean) => {
     const summary = summarizeRecords(records);
@@ -295,7 +297,7 @@ export const BillsPage: React.FC = () => {
           <div>
             <button
               className="flex items-center text-xl font-bold text-gray-900"
-              onClick={() => openMonthPickerFor(year, month)}
+              {...bindMonthPicker(year, month)}
             >
               {label}
               <IcExpand size={18} className="ml-1 text-gray-400" />
@@ -318,7 +320,7 @@ export const BillsPage: React.FC = () => {
           </div>
           <button
             className="rounded-full bg-app-primary px-4 py-2 text-sm font-medium text-white shadow-sm"
-            {...bindTap<HTMLButtonElement>('bill.analysis.open')}
+            {...bindNav(routes.billAnalysis)}
           >
             {s.income_and_expense_analysis}
           </button>
@@ -341,7 +343,7 @@ export const BillsPage: React.FC = () => {
                 </button>
                 <button className="text-gray-500">{s.custom_time}</button>
               </div>
-              <button onClick={() => setIsMonthPickerOpen(false)} className="text-xl font-light text-gray-400">×</button>
+              <button {...bindBack()} className="text-xl font-light text-gray-400">×</button>
             </div>
 
             <div className="relative mb-6 flex h-[176px] justify-center">
@@ -408,10 +410,12 @@ export const BillsPage: React.FC = () => {
 
             <button
               className="mb-2 w-full rounded-lg bg-app-primary py-3 text-lg font-medium text-white"
-              onClick={() => {
-                setSingleMonthMode(true);
-                setIsMonthPickerOpen(false);
-              }}
+              {...bindTap({ kind: 'action', id: 'bills.monthPicker.confirm' }, {
+                onTrigger: () => {
+                  setSingleMonthMode(true);
+                  nav.back();
+                },
+              })}
             >
               {s.confirm_2}
             </button>
@@ -422,7 +426,7 @@ export const BillsPage: React.FC = () => {
       <BillFilterDrawer
         open={isFilterOpen}
         initialValues={appliedFilters}
-        onClose={closeFilter}
+        closeBind={bindNav(routes.bill, { search: { modal: null }, keep: ['minAmount', 'maxAmount', 'categories', 'quickFilters'], replace: true })}
         onApply={applyFilters}
       />
 
@@ -435,7 +439,7 @@ export const BillsPage: React.FC = () => {
           </button>
 
           <button
-            {...bindTap<HTMLButtonElement>('bill.search.open')}
+            {...bindNav(routes.billSearch)}
             className="flex flex-1 items-center rounded-full bg-gray-100 px-3 py-2"
           >
             <IcSearch size={16} className="mr-2 text-gray-400" />
@@ -468,7 +472,7 @@ export const BillsPage: React.FC = () => {
           </div>
 
           <button
-            {...bindTap<HTMLButtonElement>('bill.filter.open')}
+            {...bindNav(routes.bill, { search: { modal: 'filter' }, keep: ['minAmount', 'maxAmount', 'categories', 'quickFilters'], replace: true })}
             className={`flex flex-shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 py-1.5 text-sm ${
               hasDrawerFilters ? 'bg-app-primary/10 text-app-primary' : 'text-gray-700'
             }`}
@@ -484,14 +488,9 @@ export const BillsPage: React.FC = () => {
           <div className="absolute left-0 right-0 top-0 z-10 border-b border-gray-100 bg-app-surface px-4 pb-2 pt-2">
             <button
               className="mb-1 flex items-center gap-0.5 text-xs text-gray-700"
-              onClick={() => {
-                if (activeMonthKey) {
-                  const [y, m] = activeMonthKey.split('-').map(Number);
-                  openMonthPickerFor(y, m);
-                } else {
-                  openMonthPicker();
-                }
-              }}
+              {...(activeMonthKey
+                ? bindMonthPicker(...(activeMonthKey.split('-').map(Number) as [number, number]))
+                : bindMonthPicker(currentYear, currentMonth))}
             >
               {stickyData.label}
               <IcExpand size={12} className="text-gray-400" />
@@ -503,7 +502,7 @@ export const BillsPage: React.FC = () => {
               </div>
               <button
                 className="flex items-center gap-0.5 text-sm text-gray-700"
-                {...bindTap<HTMLButtonElement>('bill.analysis.open')}
+                {...bindNav(routes.billAnalysis)}
               >
                 {s.income_and_expense_analysis}
                 <IcNavForward size={14} className="text-gray-400" />
@@ -526,7 +525,7 @@ export const BillsPage: React.FC = () => {
               <div className="mt-1 text-sm text-gray-400">{s.bills_try_another}</div>
               <button
                 className="mt-5 rounded-full border border-app-primary px-5 py-2 text-sm text-app-primary"
-                onClick={openMonthPicker}
+                {...bindMonthPicker(currentYear, currentMonth)}
               >
                 {s.bills_view_earlier_bills}
               </button>

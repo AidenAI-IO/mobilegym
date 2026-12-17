@@ -1,11 +1,11 @@
 import React from 'react';
 import { useParams, useLocation } from 'react-router-dom';
 import { useXStore, selectUser } from '../state';
-import { useXHydratedPosts, useXAllUsers, useXRepliesForPost, useXRepliesLoaded, useXResolvedPost } from '../data/view';
+import { useXHydratedPosts, useXRepliesForPost, useXResolvedPostQuery, useXUsers } from '../data/view';
 import { useXGestures } from '../hooks/useXGestures';
 import { XImage, XVideo } from '../components/XMedia';
 import { BookmarkToast } from '../components/BookmarkToast';
-import { XRetweetSheet } from '../components/XRetweetSheet';
+import { XRetweetSheet, useRetweetSheetPostId } from '../components/XRetweetSheet';
 import { XPostActionBar } from '../components/XPostActionBar';
 import { useXStrings } from '../hooks/useXStrings';
 import {
@@ -13,34 +13,27 @@ import {
 } from '../res/icons';
 import type { XPost } from '../types';
 import { parseXTimeToMinutes } from '../utils/formatTime';
+import { routes } from '../routes';
+import { cdn } from '../../../os/utils/cdn';
 
 export const PostDetailsPage: React.FC = () => {
   const { id } = useParams();
   const location = useLocation();
   const posts = useXHydratedPosts();
-  const resolvedPost = useXResolvedPost(id || '');
+  const { post: resolvedPost, loading: postLoading } = useXResolvedPostQuery(id || '');
   const user = useXStore(selectUser);
-  // 顶层一次订阅 user 字典, 传给所有 ReplyItem, 避免每条回复独立订阅。
-  const allUsers = useXAllUsers();
   const toggleRetweet = useXStore(s => s.toggleRetweet);
-  const repliesLoaded = useXRepliesLoaded();
-  const ensureRepliesLoaded = useXStore(s => s.ensureRepliesLoaded);
-  const repliesForRoutePost = useXRepliesForPost(id || '');
-  const { bindBack, bindTap, go } = useXGestures();
+  const { replies: repliesForRoutePost, loading: repliesQueryLoading } = useXRepliesForPost(id || '');
+  const { bindBack, bindNav, bindTap, nav } = useXGestures();
   const s = useXStrings();
   const [sortMethod, setSortMethod] = React.useState<'relevant' | 'recent' | 'likes'>('relevant');
-  const [showSortMenu, setShowSortMenu] = React.useState(false);
-  const [retweetMenuPostId, setRetweetMenuPostId] = React.useState<string | null>(null);
+  // The replies sort menu lives in the URL (?sheet=sort): system back closes it.
+  const showSortMenu = new URLSearchParams(useLocation().search).get('sheet') === 'sort';
+  const retweetMenuPostId = useRetweetSheetPostId();
+  const openRetweetMenu = (postId: string) => nav.push(routes.status, { id: id as string }, { search: { sheet: 'retweet', sheetPostId: postId } });
   const [showBookmarkToast, setShowBookmarkToast] = React.useState(false);
-  // Loading 完全派生于 (id 形态 + loader cache 状态), 不引入额外 useState 状态,
-  // 因此路由参数切换时不会有 stale loading/empty 闪现。
-  const repliesLoading = !!id && !id.startsWith('mock_') && !repliesLoaded;
-
-  React.useEffect(() => {
-    if (!repliesLoading) return;
-    // loader 内部有 in-flight 去重 + 加载完 bump baseSnapshot 触发 useXRepliesLoaded() 重渲染。
-    ensureRepliesLoaded().catch(() => {});
-  }, [ensureRepliesLoaded, repliesLoading]);
+  // Loading 派生于查询状态: 帖子 (reply 深链也走这里) 或它的回复还没到。
+  const repliesLoading = !!id && !id.startsWith('mock_') && (postLoading || repliesQueryLoading);
 
   const post = React.useMemo(() => {
     if (resolvedPost) return resolvedPost;
@@ -64,8 +57,8 @@ export const PostDetailsPage: React.FC = () => {
           id: mockAuthorId,
           name: id.includes('1') ? 'John ter Beek 🌶️' : 'DogeDesigner',
           avatar: id.includes('1')
-            ? 'https://api.dicebear.com/7.x/avataaars/svg?seed=John'
-            : 'https://api.dicebear.com/7.x/avataaars/svg?seed=Doge',
+            ? cdn('x/static/avatar-john.svg')
+            : cdn('x/static/avatar-doge.svg'),
           verified: true,
           following: 100,
           followers: 200,
@@ -99,6 +92,9 @@ export const PostDetailsPage: React.FC = () => {
     return unique;
   }, [post, posts, repliesForRoutePost]);
 
+  // 回复一般已带 author; 个别没带的 (自己的新回复) 再按 id 查。
+  const replyUsers = useXUsers(React.useMemo(() => mergedReplies.map((r: any) => String(r.authorId)), [mergedReplies]));
+
   const sortedReplies = React.useMemo(() => {
     const replies = [...mergedReplies];
     if (sortMethod === 'recent') return replies.sort((a, b) => parseXTimeToMinutes(a.time) - parseXTimeToMinutes(b.time));
@@ -129,7 +125,7 @@ export const PostDetailsPage: React.FC = () => {
   }
 
   return (
-    <div className="flex h-full flex-col bg-app-bg text-app-text pt-10 pb-20">
+    <div className="flex h-full flex-col bg-app-bg text-app-text pt-10">
       {/* Header */}
       <div className="flex items-center px-4 py-2 border-b border-app-border sticky top-0 bg-white/80 backdrop-blur-md z-50">
         <button className="text-app-text mr-6" {...bindBack()}>
@@ -151,7 +147,7 @@ export const PostDetailsPage: React.FC = () => {
             <div className="flex items-center">
               <div
                 className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden"
-                {...bindTap('user.open.fromPost', { params: { id: post.authorId } })}
+                {...bindNav(routes.user, { params: { id: post.authorId } })}
               >
                 {post.author.avatar
                   ? <XImage src={post.author.avatar} alt={post.author.name} className="w-full h-full object-cover" />
@@ -187,7 +183,7 @@ export const PostDetailsPage: React.FC = () => {
           {post.quotedPost && (
             <div
               className="mb-3 rounded-xl overflow-hidden border border-app-border w-full p-3 cursor-pointer active:bg-gray-100/50"
-              {...bindTap('status.open', { params: { id: post.quotedPost.id } })}
+              {...bindNav(routes.status, { params: { id: post.quotedPost.id } })}
             >
               <div className="flex items-center gap-1 mb-1">
                 <div className="w-5 h-5 rounded-full bg-gray-200 overflow-hidden">
@@ -205,7 +201,7 @@ export const PostDetailsPage: React.FC = () => {
 
           <div
             className="text-gray-500 text-sm py-3 border-b border-app-border active:bg-black/5 cursor-pointer"
-            {...bindTap('status.activity.open', { params: { id: post.id } })}
+            {...bindNav(routes.statusActivity, { params: { id: post.id }, search: { tab: 'quotes' } })}
           >
             {post.time} · {post.stats.views} {s.post_views_suffix}
           </div>
@@ -222,7 +218,7 @@ export const PostDetailsPage: React.FC = () => {
               }}
               showCounts
               className="mt-0 max-w-none"
-              onRetweetTrigger={setRetweetMenuPostId}
+              onRetweetTrigger={openRetweetMenu}
               onBookmarkAdded={() => setShowBookmarkToast(true)}
             />
           </div>
@@ -231,7 +227,7 @@ export const PostDetailsPage: React.FC = () => {
           <div className="flex items-center justify-between px-4 py-3 border-b border-app-border">
             <div
               className="flex items-center gap-1 font-bold text-app-text cursor-pointer"
-              onClick={() => setShowSortMenu(true)}
+              {...bindNav(routes.status, { params: { id: id as string }, search: { sheet: 'sort' } })}
             >
               <span>{getSortLabel(sortMethod)}</span>
               <IcChevronDown size={16} />
@@ -247,11 +243,11 @@ export const PostDetailsPage: React.FC = () => {
 
         {/* Replies List — loading / list / empty 三态互斥 */}
         <div className="pb-20">
-          {!repliesLoaded && repliesLoading ? (
+          {repliesLoading ? (
             <div className="p-6 text-center text-gray-500">{s.post_loading_replies}</div>
           ) : sortedReplies.length > 0 ? (
             sortedReplies.map((reply: XPost) => (
-              <ReplyItem key={reply.id} reply={reply} onRetweet={setRetweetMenuPostId} users={allUsers} />
+              <ReplyItem key={reply.id} reply={reply} onRetweet={openRetweetMenu} users={replyUsers} />
             ))
           ) : (
             <div className="p-8 text-center text-gray-500">{s.post_no_replies}</div>
@@ -262,12 +258,12 @@ export const PostDetailsPage: React.FC = () => {
       {/* Sort Menu Bottom Sheet */}
       {showSortMenu && (
         <div className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center">
-          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setShowSortMenu(false)} />
+          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" {...bindBack()} />
           <div className="relative bg-white text-black w-full max-w-sm rounded-t-2xl sm:rounded-2xl overflow-hidden animate-in slide-in-from-bottom-10 fade-in-0 duration-200">
             <div className="p-4 border-b border-gray-100 relative">
               <div className="font-bold text-lg text-center">{s.post_sort_replies}</div>
               <button
-                onClick={() => setShowSortMenu(false)}
+                {...bindBack()}
                 className="absolute right-4 top-1/2 -translate-y-1/2 p-1 rounded-full hover:bg-gray-100"
                 aria-label={s.follow_menu_close_aria_label}
               >
@@ -279,7 +275,7 @@ export const PostDetailsPage: React.FC = () => {
                 <button
                   key={id}
                   className="w-full flex items-center justify-between p-4 hover:bg-gray-50 rounded-xl transition-colors"
-                  onClick={() => { setSortMethod(id); setShowSortMenu(false); }}
+                  {...bindTap({ kind: 'action', id: 'x.status.replies.sort.select' }, { params: { sort: id }, onTrigger: () => { setSortMethod(id); nav.back(); } })}
                 >
                   <span className="font-bold text-base">{getSortLabel(id)}</span>
                   {sortMethod === id
@@ -292,7 +288,7 @@ export const PostDetailsPage: React.FC = () => {
             <div className="p-2 pt-0">
               <button
                 className="w-full py-3.5 font-bold rounded-full bg-gray-100 active:bg-gray-200 transition-colors"
-                onClick={() => setShowSortMenu(false)}
+                {...bindBack()}
               >
                 {s.common_cancel}
               </button>
@@ -301,21 +297,13 @@ export const PostDetailsPage: React.FC = () => {
         </div>
       )}
 
-      <XRetweetSheet
-        postId={retweetMenuPostId}
-        onClose={() => setRetweetMenuPostId(null)}
-        onRetweet={toggleRetweet}
-        onQuote={(postId) => {
-          go('compose.open', { quotedPostId: postId });
-        }}
-        onViewActivity={(postId) => go('status.activity.open', { id: postId })}
-      />
+      <XRetweetSheet postId={retweetMenuPostId} onRetweet={toggleRetweet} />
 
-      {/* Fixed Bottom Reply Bar */}
-      <div className="fixed bottom-0 left-0 right-0 border-t border-app-border bg-app-bg z-40">
+      {/* Bottom reply bar stays in flow: fixed positioning drifts under designViewportWidth zoom */}
+      <div className="shrink-0 border-t border-app-border bg-app-bg">
         <div
           className="flex items-center px-4 py-2"
-          {...bindTap('reply.open', { params: { id: post.id } })}
+          {...bindNav(routes.reply, { params: { id: post.id } })}
         >
           <div className="w-8 h-8 rounded-full bg-gray-200 overflow-hidden mr-3 shrink-0">
             {user.avatar
@@ -341,14 +329,14 @@ interface ReplyItemProps {
 }
 
 const ReplyItem: React.FC<ReplyItemProps> = ({ reply, onRetweet, users }) => {
-  const { bindTap } = useXGestures();
+  const { bindNav, nav } = useXGestures();
   const author = reply.author ?? users[reply.authorId];
 
   return (
     <div className="border-b border-app-border p-4 flex">
       <div
         className="w-10 h-10 rounded-full bg-gray-200 mr-3 overflow-hidden shrink-0"
-        {...bindTap('user.open.fromPost', { params: { id: reply.authorId } })}
+        {...bindNav(routes.user, { params: { id: reply.authorId } })}
       >
         {author?.avatar
           ? <XImage src={author.avatar} alt={author.name} className="w-full h-full object-cover" />

@@ -1,13 +1,14 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useEntryState } from '../hooks/useEntryState';
 import { IcCamera, IcNavBack, IcCart, IcHeart, IcSort, IcFilter, IcSearch } from '../res/icons';
-import { useEbayGestures } from '../navigation';
+import { useEbayGestures } from '../hooks/useEbayGestures';
 import TabBar from '../components/TabBar';
 import SortModal, { type SortOptionType } from '../components/SortModal';
 import FilterDrawer, { type BuyingFormatFilter, type ViewMode } from '../components/FilterDrawer';
 import { useScrollDirection } from '../hooks/useScrollDirection';
-import { loadProducts, getProductsSync, loadCategories, getCategoriesSync, type CategoryDef } from '../data/loader';
+import { useEbayCategories, useEbaySearch } from '../data/loader';
 import type { ProductItem } from '../types';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { useEbayStore } from '../state';
 import { useEbayStrings } from '../hooks/useEbayStrings';
 import { useLocale } from '../../../os/locale';
@@ -20,87 +21,17 @@ import {
   localizeEbayLocationLabel,
   localizeEbayProductTitle,
 } from '../utils/localize';
-
-// ── Location → continent mapping (Bug A fix) ──────────────────
-
-const COUNTRY_TO_CONTINENT: Record<string, string> = {
-  '中国': '亚洲',
-  '日本': '亚洲',
-  '韩国': '亚洲',
-  '印度': '亚洲',
-  '美国': '北美洲',
-  '加拿大': '北美洲',
-  '墨西哥': '北美洲',
-  '英国': '欧洲',
-  '德国': '欧洲',
-  '法国': '欧洲',
-  '意大利': '欧洲',
-  '西班牙': '欧洲',
-  '澳大利亚': '大洋洲',
-  '新西兰': '大洋洲',
-  '巴西': '南美洲',
-};
-
-function matchesLocation(productLocation: string, selectedLocation: string): boolean {
-  if (selectedLocation === productLocation) return true;
-  return COUNTRY_TO_CONTINENT[productLocation] === selectedLocation;
-}
-
-function normalizeSearchText(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, '');
-}
-
-// ── Unified filter utility (replaces 3 near-identical useMemos) ──
-
-interface FilterState {
-  buyingFormat: BuyingFormatFilter;
-  selectedCategoryId: string | null;
-  selectedBrands: Set<string>;
-  selectedLocation: string | null;
-  freeShippingOnly: boolean;
-  selectedConditions: string[];
-  priceRange: { min: string; max: string };
-  searchQuery: string;
-}
-
-function filterProducts(
-  products: ProductItem[],
-  filters: FilterState,
-  exclude?: keyof FilterState,
-): ProductItem[] {
-  return products.filter(p => {
-    if (exclude !== 'buyingFormat' && filters.buyingFormat !== 'all' && p.buyingFormat !== filters.buyingFormat) return false;
-    if (exclude !== 'selectedCategoryId' && filters.selectedCategoryId && p.categoryId !== filters.selectedCategoryId) return false;
-    if (exclude !== 'selectedBrands' && filters.selectedBrands.size && !filters.selectedBrands.has(p.brand)) return false;
-    if (exclude !== 'selectedLocation' && filters.selectedLocation && !matchesLocation(p.location, filters.selectedLocation)) return false;
-    if (exclude !== 'freeShippingOnly' && filters.freeShippingOnly && !p.freeShipping) return false;
-    if (exclude !== 'selectedConditions' && filters.selectedConditions.length && !filters.selectedConditions.includes(p.condition)) return false;
-    if (exclude !== 'priceRange') {
-      const min = filters.priceRange.min ? parseFloat(filters.priceRange.min) : undefined;
-      const max = filters.priceRange.max ? parseFloat(filters.priceRange.max) : undefined;
-      const priceWithShip = p.price + p.shipping;
-      if (min !== undefined && priceWithShip < min) return false;
-      if (max !== undefined && priceWithShip > max) return false;
-    }
-    if (exclude !== 'searchQuery' && filters.searchQuery) {
-      const q = normalizeSearchText(filters.searchQuery);
-      const hay = normalizeSearchText(`${p.title} ${p.brand} ${p.typeLabel} ${p.categoryLabel}`);
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-}
+import { routes } from '../routes';
 
 // ── Main component ────────────────────────────────────────────
 
 const SearchPage: React.FC = () => {
-  const { bindBack, bindTap } = useEbayGestures();
+  const { bindBack, bindNav, bindTap, nav } = useEbayGestures();
   const s = useEbayStrings();
   const locale = useLocale();
   const isEn = locale === 'en';
   const numberLocale = isEn ? 'en-US' : 'zh-CN';
   const locationRouter = useLocation();
-  const routerNavigate = useNavigate();
   const scrollRef = useRef<HTMLDivElement>(null);
   const isTabBarVisible = useScrollDirection();
   const addRecentSearch = useEbayStore(st => st.addRecentSearch);
@@ -108,12 +39,7 @@ const SearchPage: React.FC = () => {
   const recordSearchSnapshot = useEbayStore(st => st.recordSearchSnapshot);
 
   // Async data
-  const [allProducts, setAllProducts] = useState<ProductItem[]>(getProductsSync() ?? []);
-  const [allCategories, setAllCategories] = useState<CategoryDef[]>(getCategoriesSync() ?? []);
-  useEffect(() => {
-    if (!allProducts.length) loadProducts().then(setAllProducts);
-    if (!allCategories.length) loadCategories().then(setAllCategories);
-  }, []);
+  const allCategories = useEbayCategories();
 
   const localizedCategories = useMemo(() => localizeEbayCategories(allCategories, locale), [allCategories, locale]);
   const categoryChips = useMemo(() => localizedCategories.map(c => c.label), [localizedCategories]);
@@ -127,103 +53,46 @@ const SearchPage: React.FC = () => {
   // Search state
   const [searchStep, setSearchStep] = useState<'input' | 'results'>(hasUrlState ? 'results' : 'input');
   const [searchQuery, setSearchQuery] = useState(initQuery);
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(initCategory);
-  const [selectedBrands, setSelectedBrands] = useState<Set<string>>(new Set());
-  const [priceRange, setPriceRange] = useState<{ min: string; max: string }>({ min: '', max: '' });
-  const [selectedConditions, setSelectedConditions] = useState<string[]>([]);
-  const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
-  const [freeShippingOnly, setFreeShippingOnly] = useState(false);
+  const [selectedCategoryId, setSelectedCategoryId] = useEntryState<string | null>('category', initCategory);
+  // Filters, sort and view survive opening an item and coming back (saved per history entry).
+  const [selectedBrands, setSelectedBrands] = useEntryState<Set<string>>('brands', () => new Set());
+  const [priceRange, setPriceRange] = useEntryState<{ min: string; max: string }>('price', { min: '', max: '' });
+  const [selectedConditions, setSelectedConditions] = useEntryState<string[]>('conditions', []);
+  const [selectedLocation, setSelectedLocation] = useEntryState<string | null>('location', null);
+  const [freeShippingOnly, setFreeShippingOnly] = useEntryState('freeShipping', false);
 
   // UI state
-  const [sortOption, setSortOption] = useState<SortOptionType>('bestMatch');
-  const [isSortModalOpen, setIsSortModalOpen] = useState(false);
-  const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
-  const [buyingFormat, setBuyingFormat] = useState<BuyingFormatFilter>('all');
+  const [sortOption, setSortOption] = useEntryState<SortOptionType>('sort', 'bestMatch');
+  const sheet = initParams.get('sheet');
+  const isSortModalOpen = sheet === 'sort';
+  const isFilterDrawerOpen = sheet === 'filter';
+  const [viewMode, setViewMode] = useEntryState<ViewMode>('view', 'list');
+  const [buyingFormat, setBuyingFormat] = useEntryState<BuyingFormatFilter>('buyingFormat', 'all');
   const [lastSubmittedQuery, setLastSubmittedQuery] = useState(initQuery);
 
-  // URL params sync (handles in-page navigation changes, e.g. category chip clicks)
+  // URL params sync (handles in-page navigation changes, e.g. category chip clicks).
+  // Keyed on q / category only: opening or closing a sheet must not undo filter edits.
+  // Not on mount: the initial state already came from the URL, or from the entry's saved filters.
+  const urlSyncMounted = useRef(false);
   useEffect(() => {
-    const params = new URLSearchParams(locationRouter.search);
-    const catParam = params.get('category');
-    const queryParam = params.get('q');
-    if (catParam) { setSelectedCategoryId(catParam); setSearchStep('results'); }
-    if (queryParam) { setSearchQuery(queryParam); setSearchStep('results'); }
-  }, [locationRouter.search]);
+    if (!urlSyncMounted.current) { urlSyncMounted.current = true; return; }
+    if (initCategory) { setSelectedCategoryId(initCategory); setSearchStep('results'); }
+    if (initQuery) { setSearchQuery(initQuery); setSearchStep('results'); }
+  }, [initCategory, initQuery]);
 
-  // Shared filter state object
-  const filters: FilterState = useMemo(() => ({
-    buyingFormat, selectedCategoryId, selectedBrands, selectedLocation,
-    freeShippingOnly, selectedConditions, priceRange, searchQuery,
-  }), [buyingFormat, selectedCategoryId, selectedBrands, selectedLocation, freeShippingOnly, selectedConditions, priceRange, searchQuery]);
-
-  // Sorted products
-  const sortedProducts = useMemo(() => {
-    const sorted = [...allProducts];
-    switch (sortOption) {
-      case 'priceLow':  sorted.sort((a, b) => (a.price + a.shipping) - (b.price + b.shipping)); break;
-      case 'priceHigh': sorted.sort((a, b) => (b.price + b.shipping) - (a.price + a.shipping)); break;
-      case 'newlyListed': sorted.sort((a, b) => b.dateListed - a.dateListed); break;
-      case 'endingSoon':  sorted.sort((a, b) => a.endingSoon - b.endingSoon); break;
-      case 'distance':    sorted.sort((a, b) => a.distanceKm - b.distanceKm); break;
-    }
-    return sorted;
-  }, [sortOption, allProducts]);
-
-  // Filtered products (all filters applied)
-  const filteredProducts = useMemo(
-    () => filterProducts(sortedProducts, filters),
-    [sortedProducts, filters],
-  );
-
-  // Excluding buyingFormat → for buying format counts
-  const baseFilteredProducts = useMemo(
-    () => filterProducts(sortedProducts, filters, 'buyingFormat'),
-    [sortedProducts, filters],
-  );
-
-  // Excluding brands → for brand list counts
-  const brandBaseProducts = useMemo(
-    () => filterProducts(sortedProducts, filters, 'selectedBrands'),
-    [sortedProducts, filters],
-  );
-
-  // Buying format counts
-  const buyingFormatCounts = useMemo(() => {
-    const counts: Record<BuyingFormatFilter, number> = { all: baseFilteredProducts.length, auction: 0, buyItNow: 0, offer: 0 };
-    for (const p of baseFilteredProducts) {
-      if (p.buyingFormat === 'auction') counts.auction += 1;
-      else if (p.buyingFormat === 'buyItNow') counts.buyItNow += 1;
-      else if (p.buyingFormat === 'offer') counts.offer += 1;
-    }
-    return counts;
-  }, [baseFilteredProducts]);
-
-  // Condition counts (excluding condition filter)
-  const conditionCountsByValue = useMemo(() => {
-    const condBase = filterProducts(sortedProducts, filters, 'selectedConditions');
-    const counts: Record<string, number> = { '全新': 0, '二手': 0, '翻新': 0 };
-    for (const p of condBase) {
-      if (p.condition in counts) counts[p.condition] += 1;
-      else counts['翻新'] += 1;
-    }
-    return counts;
-  }, [sortedProducts, filters]);
-
-  // Price presets (excluding price filter)
-  const pricePresets = useMemo(() => {
-    const priceBase = filterProducts(sortedProducts, filters, 'priceRange');
-    const values = priceBase.map(p => p.price + p.shipping).sort((a, b) => a - b);
-    if (!values.length) return { low: 0, high: 0 };
-    const percentile = (q: number) => {
-      const idx = Math.floor(q * (values.length - 1));
-      return values[Math.max(0, Math.min(values.length - 1, idx))];
-    };
-    let low = percentile(0.1);
-    let high = percentile(0.45);
-    if (!(high > low)) { low = values[0]; high = values[values.length - 1]; }
-    return { low, high };
-  }, [sortedProducts, filters]);
+  // Results and filter-drawer counts come from the device server (utils/search.ts).
+  const searchParams = useMemo(() => ({
+    searchQuery, buyingFormat, selectedCategoryId,
+    selectedBrands: Array.from(selectedBrands).sort(),
+    selectedLocation, freeShippingOnly, selectedConditions, priceRange, sortOption,
+    // While typing only the count and first item are needed (they go into search.current).
+    ...(searchStep === 'results' ? {} : { limit: 1 }),
+  }), [buyingFormat, freeShippingOnly, priceRange, searchQuery, searchStep, selectedBrands, selectedCategoryId, selectedConditions, selectedLocation, sortOption]);
+  const { result: searchResult, ready: resultsReady, error: searchError, retry: retrySearch } = useEbaySearch(searchParams);
+  const filteredProducts = searchResult.products;
+  const buyingFormatCounts = searchResult.buyingFormatCounts;
+  const conditionCountsByValue = searchResult.conditionCounts;
+  const pricePresets = searchResult.pricePresets;
 
   // Display labels
   const buyingFormatLabel = useMemo(() => {
@@ -252,16 +121,18 @@ const SearchPage: React.FC = () => {
     const first = filteredProducts.length ? filteredProducts[0] : null;
     const totalCents = first ? Math.round((first.price + first.shipping) * 100) : null;
     return {
-      resultsCount: filteredProducts.length,
+      resultsCount: searchResult.total,
       firstTitle: first?.title ?? null,
       firstTotalCents: totalCents,
     };
-  }, [filteredProducts]);
+  }, [filteredProducts, searchResult.total]);
 
   const resultsDisplayCount = derived.resultsCount.toLocaleString(numberLocale);
 
-  // Store sync
+  // Store sync: only once the results for exactly these params are in, so the
+  // recorded count and first item never belong to the previous params.
   useEffect(() => {
+    if (!resultsReady) return;
     setSearchCurrent({
       query: searchQuery, sortOption, buyingFormat,
       categoryId: selectedCategoryId,
@@ -272,23 +143,40 @@ const SearchPage: React.FC = () => {
       resultsCount: derived.resultsCount,
       firstTitle: derived.firstTitle, firstTotalCents: derived.firstTotalCents,
     });
-  }, [buyingFormat, derived.firstTitle, derived.firstTotalCents, derived.resultsCount, freeShippingOnly, priceRange.max, priceRange.min, searchQuery, selectedBrands, selectedCategoryId, selectedConditions, selectedLocation, setSearchCurrent, sortOption]);
+  }, [buyingFormat, derived.firstTitle, derived.firstTotalCents, derived.resultsCount, freeShippingOnly, priceRange.max, priceRange.min, resultsReady, searchQuery, selectedBrands, selectedCategoryId, selectedConditions, selectedLocation, setSearchCurrent, sortOption]);
+
+  // Snapshots record result counts: only once the results for the current params are in
+  // (search.current has been written for them by the effect above). A snapshot asked for
+  // before that waits for them.
+  const resultsReadyRef = useRef(resultsReady);
+  useEffect(() => { resultsReadyRef.current = resultsReady; });
+  const snapshotPending = useRef(false);
+  const requestSnapshot = React.useCallback(() => {
+    if (resultsReadyRef.current) recordSearchSnapshot();
+    else snapshotPending.current = true;
+  }, [recordSearchSnapshot]);
+  useEffect(() => {
+    if (resultsReady && snapshotPending.current) {
+      snapshotPending.current = false;
+      recordSearchSnapshot();
+    }
+  }, [recordSearchSnapshot, resultsReady]);
 
   const lastRecordedQueryRef = useRef<string>('');
   useEffect(() => {
-    if (searchStep === 'results' && searchQuery.trim() && lastRecordedQueryRef.current !== searchQuery) {
+    if (resultsReady && searchStep === 'results' && searchQuery.trim() && lastRecordedQueryRef.current !== searchQuery) {
       lastRecordedQueryRef.current = searchQuery;
       recordSearchSnapshot();
     }
-  }, [recordSearchSnapshot, searchQuery, searchStep]);
+  }, [resultsReady, recordSearchSnapshot, searchQuery, searchStep]);
 
   const lastRecordedSortRef = useRef<SortOptionType>(sortOption);
   useEffect(() => {
-    if (searchStep === 'results' && lastRecordedSortRef.current !== sortOption) {
+    if (resultsReady && searchStep === 'results' && lastRecordedSortRef.current !== sortOption) {
       lastRecordedSortRef.current = sortOption;
       recordSearchSnapshot();
     }
-  }, [recordSearchSnapshot, searchStep, sortOption]);
+  }, [resultsReady, recordSearchSnapshot, searchStep, sortOption]);
 
   const brandsKey = useMemo(
     () => Array.from(selectedBrands).sort().join(','),
@@ -301,11 +189,11 @@ const SearchPage: React.FC = () => {
 
   // Debounced: record snapshot whenever query/filters settle on results so ``search.history``
   // contains both searches for compare tasks (current alone only reflects the last view).
+  // The 500 ms run from the change itself; if the results are not in by then, the
+  // snapshot is taken as soon as they are.
   useEffect(() => {
     if (searchStep !== 'results' || !searchQuery.trim()) return;
-    const t = window.setTimeout(() => {
-      recordSearchSnapshot();
-    }, 500);
+    const t = window.setTimeout(requestSnapshot, 500);
     return () => window.clearTimeout(t);
   }, [
     buyingFormat,
@@ -314,7 +202,7 @@ const SearchPage: React.FC = () => {
     freeShippingOnly,
     priceRange.max,
     priceRange.min,
-    recordSearchSnapshot,
+    requestSnapshot,
     searchQuery,
     searchStep,
     selectedCategoryId,
@@ -341,12 +229,10 @@ const SearchPage: React.FC = () => {
     setLastSubmittedQuery(nextQuery);
     setSearchStep('results');
     addRecentSearch(nextQuery);
-    routerNavigate(`/search?q=${encodeURIComponent(nextQuery)}`, { replace: true });
+    nav.replace(routes.search, {}, { search: { q: nextQuery } });
   };
 
-  const closeSortModal = () => {
-    setIsSortModalOpen(false);
-  };
+  const closeSortModal = () => nav.back();
 
   const handleFilterReset = () => {
     setSortOption('bestMatch');
@@ -361,8 +247,8 @@ const SearchPage: React.FC = () => {
   };
 
   const handleFilterApply = () => {
-    setIsFilterDrawerOpen(false);
-    recordSearchSnapshot();
+    nav.back();
+    requestSnapshot();
   };
 
   // ── Input step ──
@@ -403,7 +289,7 @@ const SearchPage: React.FC = () => {
           <div className="px-4 py-4">
             <div
               className="py-3 text-base text-black font-normal cursor-pointer active:bg-gray-50"
-              onClick={() => handleSearch(s.search_sample_query)}
+              {...bindTap({ kind: 'action', id: 'ebay.search.submit' }, { params: { q: s.search_sample_query }, onTrigger: () => handleSearch(s.search_sample_query) })}
             >
               {s.search_sample_query}
             </div>
@@ -420,17 +306,20 @@ const SearchPage: React.FC = () => {
 
   // ── Results step ──
 
+  // Back and the search box both return to typing the query.
+  const editQuery = bindNav(routes.search, { replace: true, beforeTrigger: () => setSearchStep('input') });
+
   return (
     <div className="h-full bg-app-surface flex flex-col relative">
       {/* Header */}
       <div className="bg-app-surface z-20 flex-shrink-0">
         <div className="px-3 py-2 pt-10 flex items-center space-x-3">
-          <div onClick={() => { setSearchStep('input'); routerNavigate('/search', { replace: true }); }} className="cursor-pointer">
+          <div {...editQuery} className="cursor-pointer">
             <IcNavBack size={24} className="text-black" />
           </div>
           <div
             className="flex-1 bg-gray-100 rounded-full h-10 flex items-center px-3 relative cursor-text"
-            onClick={() => { setSearchStep('input'); routerNavigate('/search', { replace: true }); }}
+            {...editQuery}
           >
             <IcSearch size={18} className="text-black mr-2" />
             <span className="text-black text-base font-normal truncate flex-1">{searchQuery || s.search_placeholder}</span>
@@ -449,14 +338,14 @@ const SearchPage: React.FC = () => {
           <div className="flex items-center space-x-6">
             <button
               className="flex items-center text-blue-600 space-x-1"
-              onClick={() => setIsSortModalOpen(true)}
+              {...bindNav(routes.search, { search: { sheet: 'sort' }, keep: ['q', 'category'] })}
             >
               <span className="text-sm font-bold">{s.search_sort}</span>
               <IcSort size={14} />
             </button>
             <button
               className="flex items-center text-blue-600 space-x-1"
-              onClick={() => setIsFilterDrawerOpen(true)}
+              {...bindNav(routes.search, { search: { sheet: 'filter' }, keep: ['q', 'category'] })}
             >
               <span className="text-sm font-bold">{s.search_filters}</span>
               <IcFilter size={14} />
@@ -483,29 +372,56 @@ const SearchPage: React.FC = () => {
         data-scroll-container="search_results"
         data-scroll-direction="vertical"
       >
-        <div className="px-4 py-2">
-          {filteredProducts.map(product => (
-            <div
-              key={product.id}
-              {...bindTap('search.item.open', { id: product.id })}
-              className="cursor-pointer"
+        {searchError && filteredProducts.length === 0 ? (
+          <div className="px-4 py-16 flex flex-col items-center justify-center text-center gap-3">
+            <span className="text-app-text-muted text-sm">{s.load_failed}</span>
+            <button
+              type="button"
+              className="px-5 py-2 rounded-full bg-blue-600 text-white text-sm font-medium active:opacity-80"
+              {...bindTap({ kind: 'action', id: 'ebay.search.retry' }, { onTrigger: retrySearch })}
             >
-              <ProductCard
-                product={product}
-                viewMode={viewMode}
-                locale={locale}
-                numberLocale={numberLocale}
-                shippingLabel={s.search_shipping}
-                sponsoredLabel={s.search_sponsored}
-              />
+              {s.retry}
+            </button>
+          </div>
+        ) : (
+          <>
+            {searchError && (
+              <div className="mx-4 mt-2 px-3 py-2 rounded-lg bg-app-surface border border-gray-200 flex items-center justify-between gap-2">
+                <span className="text-xs text-app-text-muted">{s.load_failed}</span>
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-blue-600 flex-shrink-0"
+                  {...bindTap({ kind: 'action', id: 'ebay.search.retry' }, { onTrigger: retrySearch })}
+                >
+                  {s.retry}
+                </button>
+              </div>
+            )}
+            <div className="px-4 py-2">
+              {filteredProducts.map(product => (
+                <div
+                  key={product.id}
+                  {...bindNav(routes.item, { params: { id: product.id } })}
+                  className="cursor-pointer"
+                >
+                  <ProductCard
+                    product={product}
+                    viewMode={viewMode}
+                    locale={locale}
+                    numberLocale={numberLocale}
+                    shippingLabel={s.search_shipping}
+                    sponsoredLabel={s.search_sponsored}
+                  />
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <div className="py-6 text-center">
-          <span className="text-app-text-muted text-sm">
-            {`${resultsDisplayCount} ${s.search_results}`}
-          </span>
-        </div>
+            <div className="py-6 text-center">
+              <span className="text-app-text-muted text-sm">
+                {`${resultsDisplayCount} ${s.search_results}`}
+              </span>
+            </div>
+          </>
+        )}
       </div>
 
       <TabBar visible={isTabBarVisible} />
@@ -519,7 +435,7 @@ const SearchPage: React.FC = () => {
 
       <FilterDrawer
         isOpen={isFilterDrawerOpen}
-        onClose={() => setIsFilterDrawerOpen(false)}
+        onClose={() => nav.back()}
         onApply={handleFilterApply}
         onReset={handleFilterReset}
         sortOption={sortOption}
@@ -543,7 +459,7 @@ const SearchPage: React.FC = () => {
         allCategories={localizedCategories}
         selectedBrands={selectedBrands}
         setSelectedBrands={setSelectedBrands}
-        brandBaseProducts={brandBaseProducts}
+        brandCounts={searchResult.brandCounts}
         selectedLocation={selectedLocation}
         setSelectedLocation={setSelectedLocation}
         freeShippingOnly={freeShippingOnly}
@@ -551,7 +467,7 @@ const SearchPage: React.FC = () => {
         viewMode={viewMode}
         setViewMode={setViewMode}
         resultsDisplayCount={resultsDisplayCount}
-        filteredProductsCount={filteredProducts.length}
+        filteredProductsCount={searchResult.total}
       />
     </div>
   );

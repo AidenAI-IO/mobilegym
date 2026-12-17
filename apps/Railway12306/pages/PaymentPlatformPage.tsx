@@ -5,20 +5,26 @@ import { useRailwayStrings } from '../hooks/useRailwayStrings';
 import type { ActivityResult } from '@/os/types/manifest';
 import type { OrderRecord } from '../types';
 import { getOrderTotalPrice, randomSeatNo } from '../types';
+import { base36, nextStream } from '../../../os/RandomService';
+import { routes } from '../routes';
+
+/** Seat for a ticket that reached payment without one (order ids carry the clock, so key by sequence). */
+function lateSeatNo(seatType: string): string {
+  return randomSeatNo(seatType, `late|${base36(nextStream('railway12306.lateSeat'), 8)}`);
+}
 
 function completeOrder(order: OrderRecord): OrderRecord {
   return {
     ...order,
     status: 'completed',
-    tickets: order.tickets.map(t => ({ ...t, seatNo: t.seatNo || randomSeatNo(t.seatType) })),
+    tickets: order.tickets.map(t => ({ ...t, seatNo: t.seatNo || lateSeatNo(t.seatType) })),
   };
 }
 
 export const PaymentPlatformPage: React.FC = () => {
   const orders = useRailwayStore(s => s.orders);
   const updateOrder = useRailwayStore(s => s.updateOrder);
-  const updateOrderTickets = useRailwayStore(s => s.updateOrderTickets);
-  const { bindTap, go, back } = useRailwayGestures();
+  const { bindTap, bindBack, nav, back } = useRailwayGestures();
   const s = useRailwayStrings();
   const [selectedMethod, setSelectedMethod] = useState<'alipay' | 'jd'>('alipay');
 
@@ -29,11 +35,13 @@ export const PaymentPlatformPage: React.FC = () => {
 
   const totalPrice = pendingOrder ? getOrderTotalPrice(pendingOrder) : 0;
 
-  const finishPayment = () => {
+  const finishPayment = async () => {
     if (!pendingOrder) return;
-    updateOrder(pendingOrder.id, { status: 'completed' });
-    updateOrderTickets(pendingOrder.id, ts => ts.map(t => ({ ...t, seatNo: t.seatNo || randomSeatNo(t.seatType) })));
-    go('paymentPlatform.paymentSuccess', {}, { state: { order: completeOrder(pendingOrder) } });
+    // Fill missing seats once: the stored order and the success page show the same seats.
+    const completed = completeOrder(pendingOrder);
+    // The success page and the judges must see the same order: write it first.
+    await updateOrder(pendingOrder.id, { status: 'completed', tickets: completed.tickets });
+    nav.replace(routes.paymentSuccess, {}, { state: { order: completed } });
   };
 
   const handleSubmit = () => {
@@ -71,13 +79,13 @@ export const PaymentPlatformPage: React.FC = () => {
     <div className="h-full min-h-full bg-[#f1f1f1] flex flex-col relative w-full overflow-hidden z-[200]" data-status-bar-foreground="light">
       <div className="bg-[#4886E0] text-white shrink-0">
         <div className="pt-12 pb-3 px-4 flex items-center gap-3">
-          <button className="w-16 shrink-0 text-left text-[17px] active:opacity-70" onClick={() => back()}>
+          <button className="w-16 shrink-0 text-left text-[17px] active:opacity-70" {...bindBack<HTMLButtonElement>()}>
             {s.orders_title}
           </button>
           <span className="flex-1 min-w-0 px-2 text-center text-[18px] font-medium leading-tight">
             {s.payment_platform_title}
           </span>
-          <button className="w-16 shrink-0 text-right text-[17px] leading-tight active:opacity-70" onClick={() => back()}>
+          <button className="w-16 shrink-0 text-right text-[17px] leading-tight active:opacity-70" {...bindBack<HTMLButtonElement>()}>
             {s.payment_platform_done}
           </button>
         </div>
@@ -143,7 +151,7 @@ export const PaymentPlatformPage: React.FC = () => {
 
       <div className="mt-auto px-4 pb-12 pt-6">
         <button
-          {...bindTap<HTMLButtonElement>('paymentPlatform.paymentSuccess', {
+          {...bindTap<HTMLButtonElement>('nav.paymentSuccess', {
             onTrigger: handleSubmit,
           })}
           className="w-full h-[46px] rounded-[4px] bg-[#4886E0] text-white text-[17px] active:bg-[#3b75c9] transition-colors"

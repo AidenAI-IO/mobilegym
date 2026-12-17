@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { useAppNavigate } from '../../navigation';
 import { useRailwayStore } from '../../state';
 import { useRailwayGestures } from '../../hooks/useRailwayGestures';
 import { IcNavBack, IcExpand } from '../../res/icons';
+import { routes } from '../../routes';
 
 export const ForgotPasswordPage: React.FC = () => {
-  const { go } = useAppNavigate();
-  const { bindBack } = useRailwayGestures();
+  const { bindBack, nav } = useRailwayGestures();
   const { requestResetCode, resetPasswordWithCode } = useRailwayStore();
   const [tab, setTab] = useState<'face' | 'phone' | 'email'>('phone');
   const [phone, setPhone] = useState('');
@@ -27,7 +26,7 @@ export const ForgotPasswordPage: React.FC = () => {
     return () => window.clearInterval(t);
   }, [codeCooldownSec]);
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     setError('');
     if (!phone.trim()) {
       setError('请输入手机号码');
@@ -49,11 +48,11 @@ export const ForgotPasswordPage: React.FC = () => {
       setError('请输入验证码');
       return;
     }
-    const res = resetPasswordWithCode(phone.trim(), idNo.trim(), verificationCode.trim(), newPassword);
+    const res = await resetPasswordWithCode(phone.trim(), idNo.trim(), verificationCode.trim(), newPassword);
     if (res.ok) {
       setError('');
       alert('密码重置成功');
-      go('auth.forgotPassword.done');
+      nav.replace(routes.authLogin);
     } else {
       const msgMap: Record<string, string> = {
         'no_account': '账号不存在',
@@ -74,7 +73,7 @@ export const ForgotPasswordPage: React.FC = () => {
       return;
     }
     setError('');
-    requestResetCode(phone.trim());
+    void requestResetCode(phone.trim());
     setCodeSent(true);
     setCodeCooldownSec(60);
   };

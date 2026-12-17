@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
+import os
 import time
 from abc import ABC, abstractmethod
 from collections import deque
@@ -14,6 +16,7 @@ from typing import Any, Optional, TYPE_CHECKING
 from urllib.parse import urlparse
 
 from bench_env.logger import get_logger
+from bench_env.env import device_view
 from bench_env.env.base import ActionType
 from bench_env.task.judge import JudgeResult, JudgeInput
 from bench_env.config import RunnerConfig
@@ -68,8 +71,8 @@ class Evaluator:
                 self._evaluate_with_vlm, task, exec_result, episode
             )
         else:
-            # State evaluation is fast (pure CPU), no need for thread
-            return self._evaluate_with_state(task, init_obs, last_obs, exec_result)
+            # Some state judges query the device server over blocking HTTP.
+            return await asyncio.to_thread(self._evaluate_with_state, task, init_obs, last_obs, exec_result)
     
     def _evaluate_with_state(self, task, init_obs, last_obs, exec_result) -> JudgeResult:
         """State-based evaluation using JSON state matching.
@@ -178,28 +181,164 @@ def _snapshot_stopwatch(sw) -> tuple[float, dict[str, float], list[dict[str, Any
         return 0.0, {}, []
 
 
+_GROUNDED_HINT_SUFFIX = " 然后打开 答题卡 APP 在里面回答问题并提交"
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """Return True if *fn* accepts keyword argument *name* (or ``**kwargs``)."""
+    try:
+        sig = inspect.signature(fn)
+    except (ValueError, TypeError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+def _resolve_replay_scenario(
+    task: Any,
+    *,
+    agent: Any = None,
+    replay_dir: Optional[Path | str] = None,
+    replay_scenario: Any = None,
+    trial_id: Optional[int] = None,
+) -> Any:
+    """Resolve a ``RecordedScenario`` when running with ReplayAgent or MOBILE_GYM_REPLAY_DIR."""
+    if replay_scenario is not None:
+        return replay_scenario
+
+    from bench_env.agent.replay import REPLAY_DIR_ENV, load_recorded_scenario
+
+    root = replay_dir or getattr(agent, "replay_dir", None) or os.environ.get(REPLAY_DIR_ENV)
+    if not root:
+        return None
+    root_path = Path(root)
+    if not root_path.exists():
+        return None
+
+    task_id = getattr(task, "id", None)
+    if task_id:
+        scenario = load_recorded_scenario(root_path, str(task_id), trial_id=trial_id)
+        if scenario is not None:
+            return scenario
+
+    task_desc = getattr(task, "description", None)
+    if task_desc:
+        return load_recorded_scenario(root_path, str(task_desc), trial_id=trial_id)
+    return None
+
+
+async def _capture_scenario_snapshot(env: Any, task: Any, initial_obs: Any) -> dict[str, Any]:
+    """Build the versioned ``scenario_snapshot.json`` payload right before step 0."""
+    from bench_env.env.recorder import SCENARIO_SNAPSHOT_SCHEMA_VERSION
+
+    raw_state = getattr(initial_obs, "state", None)
+    initial_state: dict[str, Any] = dict(raw_state) if isinstance(raw_state, dict) else {}
+    grounded_sheet = getattr(task, "_grounded_answer_sheet", None)
+    if isinstance(grounded_sheet, dict):
+        apps_copy = dict(initial_state.get("apps") or {})
+        apps_copy["answer_sheet"] = dict(grounded_sheet)
+        initial_state["apps"] = apps_copy
+
+    random_seed = getattr(env, "random_seed", None)
+    snapshot: dict[str, Any] = {
+        "schema_version": SCENARIO_SNAPSHOT_SCHEMA_VERSION,
+        "task_id": getattr(task, "id", ""),
+        "task_name": getattr(task, "description", ""),
+        "apps": list(getattr(task, "apps", []) or []),
+        "params": dict(getattr(task, "params", {}) or {}),
+        "sim_boot_time": getattr(env, "sim_boot_time", None),
+        "random_seed": str(random_seed) if random_seed is not None else None,
+        "initial_state": initial_state,
+    }
+
+    if hasattr(env, "export_device_fs"):
+        try:
+            if _accepts_kwarg(env.export_device_fs, "only_if_modified"):
+                device_fs = await env.export_device_fs(only_if_modified=True)
+            else:
+                device_fs = await env.export_device_fs()
+            if device_fs is not None:
+                snapshot["device_fs"] = device_fs
+        except Exception as fs_err:
+            logger.debug(
+                "[%s] export_device_fs skipped: %s: %s",
+                getattr(task, "id", "?"),
+                type(fs_err).__name__,
+                fs_err,
+            )
+
+    return snapshot
+
+
 class Controller:
     """Controls the agent-environment interaction loop."""
 
 
     @staticmethod
-    async def setup(env, task, eval_mode: str = "grounded") -> tuple[Any, dict]:
+    async def setup(
+        env,
+        task,
+        eval_mode: str = "grounded",
+        *,
+        agent: Any = None,
+        replay_dir: Optional[Path | str] = None,
+        replay_scenario: Any = None,
+        trial_id: Optional[int] = None,
+    ) -> tuple[Any, dict]:
         """
         Execute task setup only, return initial observation and sampled params.
 
-        In grounded mode, injects answer_sheet state after task setup.
+        In grounded mode, injects answer_sheet state after task setup. When
+        replaying from a recorded run (``ReplayAgent`` or ``MOBILE_GYM_REPLAY_DIR``),
+        restores the recorded scenario (boot time, random seed, params, initial
+        state, and device filesystem snapshot when available) before step 0.
 
         Args:
             env: Environment instance
             task: Task instance
             eval_mode: "text" | "grounded"
+            agent: Optional agent instance (used to locate replay recordings)
+            replay_dir: Optional explicit replay directory override
+            replay_scenario: Optional pre-loaded ``RecordedScenario``
+            trial_id: Optional trial index for matching multi-trial recordings
 
         Returns:
             tuple: (initial_obs, params_dict)
         """
-        initial_obs = await task.setup(env)
+        scenario = _resolve_replay_scenario(
+            task,
+            agent=agent,
+            replay_dir=replay_dir,
+            replay_scenario=replay_scenario,
+            trial_id=trial_id,
+        )
+        task._grounded_answer_sheet = None
 
-        # Grounded mode: inject answer_sheet state after _post_sample.
+        with device_view.using_env_url(getattr(env, "url", None)):
+            if scenario is not None and _accepts_kwarg(task.setup, "replay_scenario"):
+                initial_obs = await task.setup(env, replay_scenario=scenario)
+            else:
+                initial_obs = await task.setup(env)
+
+        restored_answer_sheet: Optional[dict[str, Any]] = None
+        if (
+            scenario is not None
+            and getattr(scenario, "has_snapshot", False)
+            and isinstance(getattr(scenario, "initial_state", None), dict)
+        ):
+            sheet_candidate = (scenario.initial_state.get("apps") or {}).get("answer_sheet")
+            if isinstance(sheet_candidate, dict) and sheet_candidate.get("fields"):
+                restored_answer_sheet = sheet_candidate
+
+        # Grounded mode: inject answer_sheet state after _post_sample (unless
+        # already restored verbatim from scenario_snapshot.json).
         # Skipped on envs without state injection (e.g. real device has no
         # set_state and no answer_sheet app); in that case the caller must
         # use a non-grounded judge (e.g. --judge-mode vlm).
@@ -208,18 +347,37 @@ class Controller:
             and getattr(task, "answer_fields", None)
             and getattr(env, "supports_state_injection", True)
         ):
-            fields = task._resolve_answer_fields()
-            question = task._resolve_answer_question() or task.description
-            await env.set_state({"apps": {"answer_sheet": {
-                "question": question,
-                "hint": getattr(task, "answer_hint", None),
-                "fields": fields,
-                "answers": {},
-                "submitted": False,
-            }}}, deep=True, reload=False)
-            # Append answer sheet hint via task_name (instance attribute,
-            # highest priority in description property — no ClassVar shadow)
-            task.task_name = task.description + " 然后打开 答题卡 APP 在里面回答问题并提交"
+            if restored_answer_sheet is not None:
+                task._grounded_answer_sheet = dict(restored_answer_sheet)
+                if getattr(scenario, "task_name", None):
+                    task.task_name = scenario.task_name
+                elif not task.description.endswith(_GROUNDED_HINT_SUFFIX):
+                    task.task_name = task.description + _GROUNDED_HINT_SUFFIX
+            else:
+                fields = task._resolve_answer_fields()
+                question = task._resolve_answer_question() or task.description
+                sheet_payload = {
+                    "question": question,
+                    "hint": getattr(task, "answer_hint", None),
+                    "fields": fields,
+                    "answers": {},
+                    "submitted": False,
+                }
+                await env.set_state({"apps": {"answer_sheet": sheet_payload}}, deep=True, reload=False)
+                task._grounded_answer_sheet = sheet_payload
+                # Append answer sheet hint via task_name (instance attribute,
+                # highest priority in description property — no ClassVar shadow)
+                base_desc = (
+                    scenario.task_name
+                    if (scenario is not None and getattr(scenario, "has_snapshot", False) and getattr(scenario, "task_name", None))
+                    else task.description
+                )
+                if base_desc.endswith(_GROUNDED_HINT_SUFFIX):
+                    task.task_name = base_desc
+                else:
+                    task.task_name = base_desc + _GROUNDED_HINT_SUFFIX
+        elif scenario is not None and getattr(scenario, "has_snapshot", False) and getattr(scenario, "task_name", None):
+            task.task_name = scenario.task_name
 
         return initial_obs, dict(task.params)
 
@@ -255,11 +413,23 @@ class Controller:
         try:
             # task.description includes grounded suffix (via task_name set in setup)
             if recorder:
-                episode = recorder.start_episode(
-                    task_id=task.id, task_name=task.description,
-                    extra_meta={"agent": agent.name, "max_steps": max_steps},
-                    trial_id=trial_id,
-                )
+                scenario_snapshot = None
+                if getattr(recorder, "save_trajectory", True):
+                    scenario_snapshot = await _capture_scenario_snapshot(env, task, initial_obs)
+                start_kwargs: dict[str, Any] = {
+                    "task_id": task.id,
+                    "task_name": task.description,
+                    "extra_meta": {
+                        "agent": agent.name,
+                        "max_steps": max_steps,
+                        # Simulated boot time, so a replay can boot at the same time.
+                        "sim_boot_time": getattr(env, "sim_boot_time", None),
+                    },
+                    "trial_id": trial_id,
+                }
+                if scenario_snapshot is not None and _accepts_kwarg(recorder.start_episode, "scenario_snapshot"):
+                    start_kwargs["scenario_snapshot"] = scenario_snapshot
+                episode = recorder.start_episode(**start_kwargs)
 
             logger.info(f"Instruction: {task.description}")
             agent.reset(task.description)
@@ -302,9 +472,12 @@ class Controller:
                         if agent.history:
                             last_record = agent.history[-1]
                             prompt = getattr(last_record, "llm_prompt", None)
-                        episode.record_step(step_idx=step + 1, obs=obs, action=action,
-                                            route=obs.route, model_response=action.raw_response,
-                                            model_prompt=prompt)
+                        # Resize, annotation and file writes take tens of ms per step;
+                        # off the event loop so parallel episodes in this process keep going.
+                        await asyncio.to_thread(
+                            episode.record_step, step_idx=step + 1, obs=obs, action=action,
+                            route=obs.route, model_response=action.raw_response,
+                            model_prompt=prompt)
 
                     # ---- Repetitive loop detection ----
                     if loop_threshold > 0:
@@ -352,17 +525,20 @@ class Controller:
                 agent_answer=env.agent_answer,
                 stopwatch_total_s=stopwatch_total_s,
                 stopwatch_flat=stopwatch_flat,
+                random_seed=getattr(env, "random_seed", None),
                 stopwatch_tree=stopwatch_tree,
             )
             # Re-fetch final state with retry for reliable judging
             try:
-                final_state = await env.get_state(
+                get_final_state = getattr(env, "get_final_state", env.get_state)
+                final_state = await get_final_state(
                     required_apps=list(task.apps) if task.apps else None
                 )
-                from dataclasses import replace as dc_replace
                 obs = dc_replace(obs, state=final_state)
             except Exception as e:
-                logger.warning(f"Final state re-fetch failed: {type(e).__name__}: {e}")
+                error = f"Final state capture failed: {type(e).__name__}: {e}"
+                logger.warning(error)
+                exec_result = dc_replace(exec_result, error=error)
             return exec_result, initial_obs, obs, episode, task
 
         except Exception as e:
@@ -377,6 +553,7 @@ class Controller:
                 agent_message=None, agent_answer=None, error=error_msg,
                 stopwatch_total_s=stopwatch_total_s,
                 stopwatch_flat=stopwatch_flat,
+                random_seed=getattr(env, "random_seed", None),
                 stopwatch_tree=stopwatch_tree,
             )
             return exec_result, None, None, episode, task
@@ -399,7 +576,13 @@ class Controller:
             tuple: (ExecutionResult, init_obs, final_obs, episode, task)
         """
         try:
-            initial_obs, _ = await Controller.setup(env, task, eval_mode=eval_mode)
+            initial_obs, _ = await Controller.setup(
+                env,
+                task,
+                eval_mode=eval_mode,
+                agent=agent,
+                trial_id=trial_id,
+            )
         except Exception as e:
             # Setup failed - ensure teardown is called
             try:
@@ -416,6 +599,7 @@ class Controller:
                 agent_message=None, agent_answer=None, error=error_msg,
                 stopwatch_total_s=stopwatch_total_s,
                 stopwatch_flat=stopwatch_flat,
+                random_seed=getattr(env, "random_seed", None),
                 stopwatch_tree=stopwatch_tree,
             )
             return exec_result, None, None, None, task
@@ -438,6 +622,8 @@ class ExecutionResult:
     stopwatch_total_s: float = 0.0
     stopwatch_flat: dict[str, float] = field(default_factory=dict)
     stopwatch_tree: list[dict[str, Any]] = field(default_factory=list)
+    # Episode seed of in-app randomness (MobileGymEnv.apply_random_seed); None on real devices.
+    random_seed: Optional[int] = None
 
 
 @dataclass
@@ -550,6 +736,7 @@ class EpisodeResult:
             "stopwatch_total_s": self.execution.stopwatch_total_s,
             "stopwatch_flat": self.execution.stopwatch_flat,
             "stopwatch_tree": self.execution.stopwatch_tree,
+            "random_seed": self.execution.random_seed,
         }
         d: dict[str, Any] = {
             "id": self.task_id,
@@ -630,7 +817,8 @@ class BaseRunner(ABC):
         with sw.phase("eval"):
             if not exec_result.error and init_obs and last_obs:
                 try:
-                    judge = await evaluator.evaluate(task, init_obs, last_obs, exec_result, episode)
+                    with device_view.using_env_url(getattr(env, "url", None)):
+                        judge = await evaluator.evaluate(task, init_obs, last_obs, exec_result, episode)
                 except Exception as eval_err:
                     logger.error(f"[{task.id}] evaluator.evaluate() crashed: {type(eval_err).__name__}: {eval_err}")
                     exec_result = dc_replace(

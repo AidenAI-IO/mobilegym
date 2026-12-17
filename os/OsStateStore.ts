@@ -44,6 +44,8 @@ export interface OsCellularState {
 
 export interface OsWifiState {
   level: number;
+  /** Wi-Fi generation when specified by the device scenario. */
+  standard?: number;
   connectedSsid?: string;
   ipAddress?: string;
   macAddress?: string;
@@ -114,6 +116,7 @@ export const useOsStateStore = createOsStore<OsState>(
   {
     persistName: 'os_state',
     registerToServiceRegistry: false,
+    resetState: createDefaultOsState,
   },
 );
 

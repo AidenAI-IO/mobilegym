@@ -1,11 +1,12 @@
 import React, { useContext, useCallback, useEffect, useRef } from 'react';
 import {
   MemoryRouter,
-  Routes,
   Route,
   useLocation,
   UNSAFE_NavigationContext,
+  type Location,
 } from 'react-router-dom';
+import { ActivityRouteHost } from '../../os/components/ActivityRouteHost';
 import NotesListPage from './pages/NotesListPage';
 import NoteEditorPage from './pages/NoteEditorPage';
 import TodoListPage from './pages/TodoListPage';
@@ -25,12 +26,13 @@ import { dimens } from './res/dimens';
 import { anim } from './res/anim';
 import { strings } from './res/strings';
 import { stringsEn } from './res/strings.en';
-import { useAppNavigate } from './navigation';
+import { useNav } from '../../os/navigation';
+import { routes } from './routes';
 
 /** Handles back navigation and route observation for the OS */
 const NotesNavigationHandler: React.FC = () => {
   const location = useLocation();
-  const { back, go } = useAppNavigate();
+  const nav = useNav(); const back = nav.back;
   const { navigator } = useContext(UNSAFE_NavigationContext);
   const historyIndexRef = useRef(0);
 
@@ -52,12 +54,12 @@ const NotesNavigationHandler: React.FC = () => {
     }
 
     if (location.pathname !== '/') {
-      go('home.open', {}, { mode: 'replace' });
+      nav.replace(routes.home);
       return true;
     }
 
     return false;
-  }, [back, go, location.pathname, navigator]);
+  }, [back, nav, location.pathname, navigator]);
 
   useAppNavigationHandler('notes', {
     onBack: handleBackPress,
@@ -72,6 +74,13 @@ const NotesNavigationHandler: React.FC = () => {
 
 
 /** Notes App root component */
+/**
+ * One editor instance per note page: saving a new note replaces `/note/new`
+ * with `/note/<id>` while the user types, and the editor must keep its focus.
+ */
+const noteScreen = (location: Location) =>
+  location.pathname.startsWith('/note/') ? '/note' : location.pathname;
+
 const NotesApp: React.FC = () => {
   const { isDark } = useDarkMode();
   const s = useAppStrings(strings, stringsEn);
@@ -92,7 +101,8 @@ const NotesApp: React.FC = () => {
       <MemoryRouter>
         <NotesNavigationHandler />
         <div className="h-full w-full bg-white relative overflow-hidden">
-          <Routes>
+          {/* Pages below the top stay as they were left (Fragment back stack), see ActivityRouteHost. */}
+          <ActivityRouteHost persistent={['/', '/todo']} identity={noteScreen}>
             <Route path="/" element={<NotesListPage />} />
             <Route path="/todo" element={<TodoListPage />} />
             <Route path="/folders" element={<FoldersPage />} />
@@ -100,7 +110,7 @@ const NotesApp: React.FC = () => {
             <Route path="/trash" element={<TrashPage />} />
             <Route path="/private" element={<PrivateNotesPage />} />
             <Route path="/note/:id" element={<NoteEditorPage />} />
-          </Routes>
+          </ActivityRouteHost>
         </div>
       </MemoryRouter>
     </div>

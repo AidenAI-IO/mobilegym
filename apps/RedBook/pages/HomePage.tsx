@@ -2,32 +2,19 @@ import { useRedBookStrings } from '../hooks/useRedBookStrings';
 import React, { useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useRedBookStore } from '../state';
-import { useRedBookView, useRedBookAuthor, useIsNoteLiked, useIsFollowingUser } from '../data/view';
+import { useRedBookFeed, useRedBookUsers, useRedBookAuthor, useIsNoteLiked, useIsFollowingUser } from '../data/view';
 import { useShallow } from 'zustand/react/shallow';
 import { REDBOOK_CONFIG } from '../data';
 import { Note } from '../types';
 import { IcShare, IcScan, IcExpand, IcCollapse, IcNavForward, IcMenu, IcSearch } from '../res/icons';
 const Share2 = IcShare, ScanLine = IcScan, ChevronDown = IcExpand, ChevronUp = IcCollapse, ChevronRight = IcNavForward, Menu = IcMenu, Search = IcSearch;
 import { Drawer } from '../components/Drawer';
+import { QueryErrorState } from '../components/QueryErrorState';
 import { useRedBookGestures } from '../hooks/useRedBookGestures';
 import { strings, type StringKey } from '../res/strings';
 import { RedBookPlayIcon, RedBookHeartFilledIcon, RedBookHeartOutlineIcon, RedBookHeartIcon, RedBookCommentIcon, RedBookPeopleIcon } from '../res/icons';
 import * as TimeService from '../../../os/TimeService';
-// Helper to parse likes/count string to number
-const parseCount = (count: number | string): number => {
-    if (typeof count === 'number') return count;
-    if (!count) return 0;
-    
-    let str = count.toString().replace(/\+/g, '');
-    if (str.includes('万')) {
-        return parseFloat(str.replace('万', '')) * 10000;
-    }
-    if (str.includes('w')) {
-        return parseFloat(str.replace('w', '')) * 10000;
-    }
-    return parseFloat(str) || 0;
-};
-
+import { routes } from '../routes';
 // Format time helper
 const formatTime = (timestamp: number, s: typeof strings) => {
     const now = TimeService.now();
@@ -65,7 +52,7 @@ const getFeedTextCardClass = (text: string) => {
 };
 
 const NoteItemImpl: React.FC<{ note: Note; showTime?: boolean }> = ({ note, showTime }) => {
-  const { bindTap } = useRedBookGestures();
+  const { bindTap, bindNav } = useRedBookGestures();
   // 细粒度订阅：toggleLike 是稳定 ref，author/isLiked 通过 useRedBookAuthor/useIsNoteLiked
   // 直接订阅它们对应的字段——避免之前 useRedBookView 让卡片被任何 store change 触发重渲染。
   const toggleLike = useRedBookStore(s => s.toggleLike);
@@ -107,17 +94,14 @@ const NoteItemImpl: React.FC<{ note: Note; showTime?: boolean }> = ({ note, show
   return (
     <div
         className="break-inside-avoid bg-app-surface rounded-[8px] overflow-hidden shadow-[0_0_8px_rgba(0,0,0,0.04)] active:opacity-90 transition-opacity cursor-pointer"
-        {...bindTap('note.open', {
-            params: { id: note.id },
-            beforeTrigger: () => {
+        {...bindNav(routes.note, { params: { id: note.id }, beforeTrigger: () => {
                 // Start preloading in next idle frame to avoid blocking navigation animation
                 if ('requestIdleCallback' in window) {
                     window.requestIdleCallback(preloadNoteResources);
                 } else {
                     setTimeout(preloadNoteResources, 0);
                 }
-            }
-        })}
+            } })}
         // Preload on touch/hover for faster reaction
         onTouchStart={preloadNoteResources}
         onMouseEnter={preloadNoteResources}
@@ -159,7 +143,7 @@ const NoteItemImpl: React.FC<{ note: Note; showTime?: boolean }> = ({ note, show
         <div className="flex items-center justify-between">
             <div
                 className="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer"
-                {...bindTap('user.open', { params: { userId: author.id }, stopPropagation: true })}
+                {...bindNav(routes.user, { params: { userId: author.id }, stopPropagation: true })}
             >
                 <img src={author.avatar} className="w-5 h-5 rounded-full bg-gray-200 object-cover flex-shrink-0" />
                 <div className="flex flex-col min-w-0">
@@ -201,7 +185,7 @@ const NoteItemImpl: React.FC<{ note: Note; showTime?: boolean }> = ({ note, show
 export const NoteItem = React.memo(NoteItemImpl);
 
 const FollowNoteItemImpl: React.FC<{ note: Note }> = ({ note }) => {
-    const { bindTap } = useRedBookGestures();
+    const { bindTap, bindNav } = useRedBookGestures();
     const followUser = useRedBookStore(s => s.followUser);
     const author = useRedBookAuthor(note.authorId);
     const isFollowing = useIsFollowingUser(note.authorId);
@@ -213,11 +197,11 @@ const FollowNoteItemImpl: React.FC<{ note: Note }> = ({ note }) => {
     if (!author) return null;
 
     return (
-        <div className="bg-app-surface mb-2 p-4 border-b border-gray-100" {...bindTap('note.open', { params: { id: note.id } })}>
+        <div className="bg-app-surface mb-2 p-4 border-b border-gray-100" {...bindNav(routes.note, { params: { id: note.id } })}>
             <div className="flex items-center justify-between mb-3">
                 <div
                     className="flex items-center gap-3 cursor-pointer"
-                    {...bindTap('user.open', { params: { userId: author.id }, stopPropagation: true })}
+                    {...bindNav(routes.user, { params: { userId: author.id }, stopPropagation: true })}
                 >
                     <img src={author.avatar} className="w-8 h-8 rounded-full bg-gray-200 object-cover" />
                     <div>
@@ -303,15 +287,10 @@ export const DiscoveryFeed: React.FC<{ feed: Note[]; showTime?: boolean }> = ({ 
 };
 
 const FollowUpdates: React.FC = () => {
-    const currentUser = useRedBookStore(s => s.user);
-    const view = useRedBookView();
-    const { bindTap } = useRedBookGestures();
+    const followingIds = useRedBookStore(s => s.user.followingIds);
+    const { bindTap, bindNav } = useRedBookGestures();
     const s = useRedBookStrings();
-    
-    const followedUsers = useMemo(() => {
-        const set = new Set(currentUser.followingIds || []);
-        return view.userIds.map(id => view.usersById[id]).filter(Boolean).filter(u => set.has(u.id));
-    }, [view.usersById, view.userIds, currentUser.followingIds]);
+    const { users: followedUsers } = useRedBookUsers(followingIds || []);
 
     return (
         <div className="bg-app-surface mb-2 pt-3 pb-3">
@@ -320,7 +299,7 @@ const FollowUpdates: React.FC = () => {
                      <div
                         key={u.id}
                         className="flex flex-col items-center gap-1.5 flex-shrink-0 cursor-pointer"
-                        {...bindTap('user.open', { params: { userId: u.id }, stopPropagation: true })}
+                        {...bindNav(routes.user, { params: { userId: u.id }, stopPropagation: true })}
                      >
                          <div className="w-(--app-follow-story-avatar-size) h-(--app-follow-story-avatar-size) rounded-full p-[2px] border-[2px] border-app-primary relative">
                              <img src={u.avatar} className="w-full h-full rounded-full object-cover bg-gray-100" />
@@ -340,22 +319,31 @@ const FollowUpdates: React.FC = () => {
     );
 };
 
-const FollowFeed: React.FC<{ feed: Note[] }> = ({ feed }) => {
-    const { user: currentUser } = useRedBookStore(useShallow(s => ({ user: s.user })));
+const EMPTY_IDS: string[] = [];
+
+const FollowFeed: React.FC = () => {
+    const followedUserIds = useRedBookStore(s => s.user.followingIds) || EMPTY_IDS;
     const s = useRedBookStrings();
-    const followedUserIds = useMemo(() => currentUser.followingIds || [], [currentUser.followingIds]);
-    
-    const followedNotes = useMemo(() => {
-        // Mock: if no followed notes, show some random ones to simulate the screenshot look
-        const realNotes = feed.filter(note => followedUserIds.includes(note.authorId));
-        return realNotes.length > 0 ? realNotes : feed.slice(0, 6);
-    }, [feed, followedUserIds]);
+    const followed = useRedBookFeed({ authorIds: followedUserIds });
+    // Mock: if no followed notes, show some random ones to simulate the screenshot look
+    const fallback = useRedBookFeed({ limit: 6 }, !followed.loading && !followed.error && followed.notes.length === 0);
+    const followedNotes = followed.notes.length > 0 ? followed.notes : fallback.notes;
+    const feedError = followed.error ?? (followed.notes.length === 0 ? fallback.error : undefined);
+    const retryFeed = () => {
+        if (followed.error) followed.retry();
+        if (fallback.error) fallback.retry();
+    };
     
     return (
         <div className="flex flex-col">
             <FollowUpdates />
             {followedNotes.length > 0 ? (
-                <DiscoveryFeed feed={followedNotes} showTime={true} />
+                <>
+                    {feedError && <QueryErrorState compact onRetry={retryFeed} />}
+                    <DiscoveryFeed feed={followedNotes} showTime={true} />
+                </>
+            ) : feedError ? (
+                <QueryErrorState onRetry={retryFeed} />
             ) : (
                 <div className="py-20 flex flex-col items-center justify-center text-gray-400">
                     <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mb-4">
@@ -389,7 +377,6 @@ export const HomePage: React.FC = () => {
     updateHomeState: s.updateHomeState,
     user: s.user,
   })));
-  const view = useRedBookView();
   const { activeCategory, citySubTab } = tempNav;
   // displayCount 是纯 UI 滚动状态（"已展开的卡片数"），不属于 app data：
   // - 刷新页面后 React tree 重置、用户重新进入 → 列表当然也从首批开始展开，没必要持久化
@@ -397,13 +384,14 @@ export const HomePage: React.FC = () => {
   //   误把"用户滚了几下"当成"用户改了 state"
   const [displayCount, setDisplayCount] = useState(20);
   const PAGE_SIZE = 20;
-  const feed = useMemo(() => view.feedIds.map(id => view.notesById[id]).filter(Boolean), [view.feedIds, view.notesById]);
   const s = useRedBookStrings();
-
-  // Memoize hot feed to avoid re-sorting on tab switch
-  const hotFeed = useMemo(() => {
-      return [...feed].sort((a, b) => parseCount(b.likes) - parseCount(a.likes));
-  }, [feed]);
+  // activeCategory is a StringKey (e.g. 'recommend'); note.category is Chinese (e.g. '推荐').
+  const activeCategoryLabel = strings[activeCategory as StringKey] || null;
+  // Fetch 10 past the visible window so the next batch's images can be preloaded.
+  const discover = useRedBookFeed({ category: activeCategoryLabel, limit: displayCount + 10 });
+  const hot = useRedBookFeed({ sort: 'likes', limit: displayCount });
+  // Pagination is capped by the whole feed, as before category filtering existed.
+  const feedTotal = hot.total;
   
   const location = useLocation();
   // HomePage is rendered with a persistent-mount layout (display none/block).
@@ -423,15 +411,17 @@ export const HomePage: React.FC = () => {
     tabParamRaw === 'follow' || tabParamRaw === 'discover' || tabParamRaw === 'city'
       ? tabParamRaw
       : 'discover';
-  const { bindTap, back, go } = useRedBookGestures();
+  const { bindTap, back, nav, bindNav, bindBack } = useRedBookGestures();
 
   // Local state for UI only
-  const [showCategoryDropdown, setShowCategoryDropdown] = useState(false);
+  // The channel and city dropdowns live in the URL (?dropdown=category|city): system back closes them.
+  const dropdown = new URLSearchParams(useLocation().search).get('dropdown');
+  const showCategoryDropdown = dropdown === 'category';
   const [myChannels, setMyChannels] = useState(initialMyChannels);
   const [recChannels, setRecChannels] = useState(initialRecChannels);
   
   // City Dropdown State
-  const [showCityDropdown, setShowCityDropdown] = useState(false);
+  const showCityDropdown = dropdown === 'city';
   const [selectedDistrict, setSelectedDistrict] = useState<StringKey>('popular_areas');
 
   // Each home tab gets its own scroll container so switching tabs never mutates/clamps scrollTop
@@ -477,17 +467,20 @@ export const HomePage: React.FC = () => {
       scrollRafRef.current = requestAnimationFrame(() => {
           scrollRafRef.current = null;
           const { scrollTop, scrollHeight, clientHeight } = el;
-          if (scrollHeight - scrollTop - clientHeight < 800 && displayCount < feed.length) {
+          if (scrollHeight - scrollTop - clientHeight < 800 && displayCount < feedTotal) {
               const now = performance.now();
               if (now - lastLoadMoreAtRef.current > 200) {
                   lastLoadMoreAtRef.current = now;
-                  setDisplayCount(c => Math.min(c + PAGE_SIZE, feed.length));
+                  setDisplayCount(c => Math.min(c + PAGE_SIZE, feedTotal));
               }
           }
       });
   };
+  // Also runs when the page is hidden on the back stack and kept: clear the ref,
+  // or scrolling after it comes back would never load more.
   React.useEffect(() => () => {
       if (scrollRafRef.current != null) cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
   }, []);
 
   // 图片预加载：只在 (displayCount, feed.length) 组合变化时跑一次。
@@ -495,10 +488,10 @@ export const HomePage: React.FC = () => {
   // 但需要触发首批预加载；单 displayCount guard 会漏掉这种情况。
   const lastPreloadedKeyRef = React.useRef<string>('');
   React.useEffect(() => {
-      const key = `${displayCount}:${feed.length}`;
+      const key = `${displayCount}:${discover.notes.length}`;
       if (lastPreloadedKeyRef.current === key) return;
       lastPreloadedKeyRef.current = key;
-      const nextNotes = feed.slice(displayCount, displayCount + 10);
+      const nextNotes = discover.notes.slice(displayCount, displayCount + 10);
       const localMode = (REDBOOK_CONFIG as any).useLocalData;
       for (const n of nextNotes) {
           if (n.images?.[0]) {
@@ -507,7 +500,7 @@ export const HomePage: React.FC = () => {
           }
           if (!localMode) continue;
           const author = n.authorId
-            ? (n.authorId === currentUser.id ? currentUser : view.usersById[n.authorId])
+            ? (n.authorId === currentUser.id ? currentUser : discover.authorsById[n.authorId])
             : undefined;
           if (author?.avatar) {
               const av = new Image();
@@ -526,25 +519,21 @@ export const HomePage: React.FC = () => {
               else setTimeout(preloadComments, 0);
           }
       }
-  }, [displayCount, feed, currentUser, view.usersById]);
+  }, [displayCount, discover.notes, discover.authorsById, currentUser]);
 
   return (
     <div className="h-full flex flex-col bg-[#f8f8f8] relative">
       {/* Top Navigation Bar */}
       <div className="fixed top-0 left-0 right-0 z-40 bg-app-surface pt-10 px-3 pb-0">
         <div className="flex items-center justify-between h-(--app-home-nav-height)">
-            <div className="w-8 flex items-center justify-start" {...bindTap('home.drawer.open')}>
+            <div className="w-8 flex items-center justify-start" {...bindNav(routes.home, { search: { menu: 'drawer' }, keep: ['tab'] })}>
                  <Menu className="w-6 h-6 text-app-text" strokeWidth={2} />
             </div>
 
             <div className="flex items-center gap-6">
                 <div
                     className="flex flex-col items-center cursor-pointer"
-                    {...bindTap('home.tab.switch', {
-                        params: { tab: 'follow' },
-                        // 不能传 onTrigger（会覆盖 execute 导致不导航）；用 beforeTrigger 做本地状态准备
-                        beforeTrigger: () => setActiveTab('follow'),
-                    })}
+                    {...bindNav(routes.home, { search: { tab: 'follow' }, replace: true, beforeTrigger: () => setActiveTab('follow') })}
                 >
                     <span className={`text-[17px] transition-all ${activeTab === 'follow' ? 'font-bold text-app-text' : 'font-medium text-app-text-muted'}`}>{s.following}</span>
                     {activeTab === 'follow' && <div className="w-8 h-[2px] bg-app-primary rounded-full mt-1"></div>}
@@ -552,10 +541,7 @@ export const HomePage: React.FC = () => {
 
                 <div
                     className="flex flex-col items-center cursor-pointer"
-                    {...bindTap('home.tab.switch', {
-                        params: { tab: 'discover' },
-                        beforeTrigger: () => setActiveTab('discover'),
-                    })}
+                    {...bindNav(routes.home, { search: { tab: 'discover' }, replace: true, beforeTrigger: () => setActiveTab('discover') })}
                 >
                     <span className={`text-[17px] transition-all ${activeTab === 'discover' ? 'font-bold text-app-text' : 'font-medium text-app-text-muted'}`}>{s.explore}</span>
                     {activeTab === 'discover' && <div className="w-8 h-[2px] bg-app-primary rounded-full mt-1"></div>}
@@ -563,17 +549,14 @@ export const HomePage: React.FC = () => {
 
                 <div
                     className="flex flex-col items-center cursor-pointer"
-                    {...bindTap('home.tab.switch', {
-                        params: { tab: 'city' },
-                        beforeTrigger: () => setActiveTab('city'),
-                    })}
+                    {...bindNav(routes.home, { search: { tab: 'city' }, replace: true, beforeTrigger: () => setActiveTab('city') })}
                 >
                     <span className={`text-[17px] transition-all ${activeTab === 'city' ? 'font-bold text-app-text' : 'font-medium text-app-text-muted'}`}>{s.nearby}</span>
                     {activeTab === 'city' && <div className="w-8 h-[2px] bg-app-primary rounded-full mt-1"></div>}
                 </div>
             </div>
 
-            <div className="w-8 flex items-center justify-end cursor-pointer" {...bindTap('search.open')}>
+            <div className="w-8 flex items-center justify-end cursor-pointer" {...bindNav(routes.search)}>
                 <Search className="w-6 h-6 text-app-text" strokeWidth={2} />
             </div>
         </div>
@@ -582,7 +565,7 @@ export const HomePage: React.FC = () => {
         {activeTab === 'city' && (
             <div className="relative mt-2">
                 <div className="flex items-center h-[40px] bg-app-surface px-3 border-b border-gray-50">
-                    <div className="flex items-center gap-1 mr-6 cursor-pointer" onClick={() => setShowCityDropdown(!showCityDropdown)}>
+                    <div className="flex items-center gap-1 mr-6 cursor-pointer" {...(showCityDropdown ? bindBack() : bindNav(routes.home, { search: { dropdown: 'city' }, keep: ['tab'] }))}>
                         <span className={`text-[16px] ${showCityDropdown ? 'font-bold text-app-text' : 'text-app-text'}`}>{s.homepage_all}</span>
                         <ChevronDown size={14} className={`text-app-text transition-transform ${showCityDropdown ? 'rotate-180' : ''}`} style={{ transitionDuration: 'var(--app-duration-short)' }} />
                     </div>
@@ -662,7 +645,7 @@ export const HomePage: React.FC = () => {
                 <div className="text-[14px] text-app-text font-bold">{s.my_channels} <span className="text-[11px] font-normal text-app-text-muted ml-2">{s.tap_to_enter_channel}</span></div>
                 <div className="flex items-center gap-3">
                     <button className="bg-gray-100 text-app-text text-[11px] px-3 py-1 rounded-full">{s.homepage_edit}</button>
-                    <ChevronUp size={20} className="text-gray-400" onClick={() => setShowCategoryDropdown(false)} />
+                    <span className="flex" {...bindBack()}><ChevronUp size={20} className="text-gray-400" /></span>
                 </div>
              </div>
              <div className="flex-1 overflow-y-auto px-3 pb-20">
@@ -671,7 +654,7 @@ export const HomePage: React.FC = () => {
                         <div
                             key={c}
                             className={`h-(--app-channel-item-height) flex items-center justify-center text-[13px] rounded-[4px] cursor-pointer ${activeCategory === c ? 'text-app-primary font-bold bg-app-surface border border-app-primary' : 'bg-gray-50 text-app-text'}`}
-                            onClick={() => { setActiveCategory(c); setShowCategoryDropdown(false); }}
+                            {...bindTap({ kind: 'action', id: 'redbook.home.channel.select' }, { params: { channel: c }, onTrigger: () => { setActiveCategory(c); back(); } })}
                         >
                             {s[c]}
                         </div>
@@ -723,25 +706,24 @@ export const HomePage: React.FC = () => {
                     </div>
                     <div
                         className="flex-shrink-0 w-8 flex items-center justify-center cursor-pointer pb-2"
-                        onClick={() => setShowCategoryDropdown(true)}
+                        {...bindNav(routes.home, { search: { dropdown: 'category' }, keep: ['tab'] })}
                     >
                         <ChevronDown size={16} className="text-gray-500" />
                     </div>
                 </div>
             </div>
           )}
-          <DiscoveryFeed
-            feed={feed
-              .filter(note => {
-                // activeCategory is a StringKey (e.g. 'recommend'); note.category is Chinese (e.g. '推荐').
-                // Map the key to its Chinese label and compare.
-                const activeCategoryLabel = strings[activeCategory as StringKey];
-                if (!activeCategoryLabel) return true;
-                return note.category === activeCategoryLabel;
-              })
-              .slice(0, displayCount)}
-          />
-          <div className="py-4 text-center text-xs text-gray-300">- THE END -</div>
+          {discover.error && discover.notes.length === 0 ? (
+            <QueryErrorState onRetry={discover.retry} />
+          ) : (
+            <>
+              {discover.error && <QueryErrorState compact onRetry={discover.retry} />}
+              <DiscoveryFeed
+                feed={discover.notes.slice(0, displayCount)}
+              />
+              <div className="py-4 text-center text-xs text-gray-300">- THE END -</div>
+            </>
+          )}
         </div>
 
         {/* Follow */}
@@ -753,7 +735,7 @@ export const HomePage: React.FC = () => {
           className="h-full overflow-y-auto no-scrollbar px-[5px] pb-4 pt-[76px]"
           style={{ display: activeTab === 'follow' ? 'block' : 'none' }}
         >
-          <FollowFeed feed={feed} />
+          <FollowFeed />
         </div>
 
         {/* City */}
@@ -766,7 +748,14 @@ export const HomePage: React.FC = () => {
           style={{ display: activeTab === 'city' ? 'block' : 'none' }}
           onScroll={handleScroll}
         >
-          <HotFeed feed={hotFeed.slice(0, displayCount)} />
+          {hot.error && hot.notes.length === 0 ? (
+            <QueryErrorState onRetry={hot.retry} />
+          ) : (
+            <>
+              {hot.error && <QueryErrorState compact onRetry={hot.retry} />}
+              <HotFeed feed={hot.notes} />
+            </>
+          )}
         </div>
       </div>
 

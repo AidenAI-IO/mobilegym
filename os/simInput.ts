@@ -21,6 +21,20 @@ type PointLike = Point | [number, number];
 export type SimCoordSpace = 'css' | 'physical';
 export type SimCoordOptions = { coords?: SimCoordSpace; dpr?: number };
 
+interface SimulatedScrollListener {
+  onStart: () => void;
+  onStep: () => void;
+  onEnd: () => void;
+}
+
+const simulatedScrollListeners = new WeakMap<HTMLElement, SimulatedScrollListener>();
+
+/** Observe the simulator's manual scrolling, including inertia after pointerup. */
+export function registerSimulatedScroll(el: HTMLElement, listener: SimulatedScrollListener): () => void {
+  simulatedScrollListeners.set(el, listener);
+  return () => { simulatedScrollListeners.delete(el); };
+}
+
 export interface SimInputAPI {
   tap: (x: number, y: number, opts?: SimCoordOptions) => void;
   doubleTap: (x: number, y: number, opts?: SimCoordOptions) => void;
@@ -193,7 +207,7 @@ function elFromPoint(x: number, y: number): Element | null {
   }
 }
 
-function dispatchPointer(el: Element, type: string, x: number, y: number, opts?: { buttons?: number }) {
+function dispatchPointer(el: Element, type: string, x: number, y: number, opts?: { buttons?: number }): boolean {
   assertFinite(x, `clientX for ${type}`);
   assertFinite(y, `clientY for ${type}`);
   const e = new PointerEvent(type, {
@@ -208,7 +222,7 @@ function dispatchPointer(el: Element, type: string, x: number, y: number, opts?:
     buttons: opts?.buttons ?? (type === 'pointerdown' ? 1 : 0),
     pressure: type === 'pointerdown' ? 0.5 : 0,
   });
-  el.dispatchEvent(e);
+  return el.dispatchEvent(e);
 }
 
 function dispatchMouse(el: Element, type: string, x: number, y: number) {
@@ -325,7 +339,8 @@ function focusIfFocusable(el: Element, x: number, y: number) {
 }
 
 // Touch 事件分发（用于 swipe，让监听 Touch 事件的组件也能响应）
-function dispatchTouch(el: Element, type: 'touchstart' | 'touchmove' | 'touchend', x: number, y: number) {
+// 返回 false 表示页面调用了 preventDefault（与浏览器一致：此时不发生原生滚动）。
+function dispatchTouch(el: Element, type: 'touchstart' | 'touchmove' | 'touchend', x: number, y: number): boolean {
   assertFinite(x, `clientX for ${type}`);
   assertFinite(y, `clientY for ${type}`);
   const touch = new Touch({
@@ -346,7 +361,7 @@ function dispatchTouch(el: Element, type: 'touchstart' | 'touchmove' | 'touchend
     targetTouches: type === 'touchend' ? [] : [touch],
     changedTouches: [touch],
   });
-  el.dispatchEvent(e);
+  return el.dispatchEvent(e);
 }
 
 function sleep(ms: number) {
@@ -680,81 +695,71 @@ export function initSimInput(): void {
           const scrollInfo = findScrollableTarget(startEl, swipeDirection, swipeRect);
           const scrollTarget = scrollInfo?.element ?? null;
 
+          const listener = scrollTarget ? simulatedScrollListeners.get(scrollTarget) : undefined;
+          const scrollBy = (left: number, top: number) => {
+            scrollTarget?.scrollBy({ left, top, behavior: 'auto' });
+            listener?.onStep();
+          };
           const el = startEl || document.body;
-          
-          // ========== 统一的触摸模拟方案 ==========
-          // 模拟真实触摸：发送完整的 touch 事件序列 + 手动滚动
-          // （因为合成的 TouchEvent 不会触发浏览器原生滚动，必须手动处理）
-          
-          dispatchTouch(el, 'touchstart', s.x, s.y);
-          dispatchPointer(el, 'pointerdown', s.x, s.y, { buttons: 1 });
-
-          // 分步发送 touchmove 并同步滚动
-          const dt = ms / steps;
-          for (let i = 1; i <= steps; i++) {
-            const progress = i / steps;
-            const xi = s.x + dx * progress;
-            const yi = s.y + dy * progress;
-
-            // 发送 touch/pointer move 事件
-            dispatchTouch(el, 'touchmove', xi, yi);
-            dispatchPointer(el, 'pointermove', xi, yi, { buttons: 1 });
-            
-            // 同步滚动（如果有滚动容器）
-            if (scrollTarget) {
-              // 计算这一步应该滚动多少（滑动距离的反方向）
-              const stepScrollX = -dx / steps;
-              const stepScrollY = -dy / steps;
-              scrollTarget.scrollBy({ left: stepScrollX, top: stepScrollY, behavior: 'auto' });
+          listener?.onStart();
+          try {
+            // Synthetic touch events do not scroll the browser. Apply each delta unless
+            // an app takes over the gesture by cancelling a touch or pointer move.
+            dispatchTouch(el, 'touchstart', s.x, s.y);
+            dispatchPointer(el, 'pointerdown', s.x, s.y, { buttons: 1 });
+            let pageHandlesGesture = false;
+            const dt = ms / steps;
+            const stepScrollX = -dx / steps;
+            const stepScrollY = -dy / steps;
+            for (let i = 1; i <= steps; i++) {
+              const progress = i / steps;
+              const xi = s.x + dx * progress;
+              const yi = s.y + dy * progress;
+              if (!dispatchTouch(el, 'touchmove', xi, yi)) pageHandlesGesture = true;
+              if (!dispatchPointer(el, 'pointermove', xi, yi, { buttons: 1 })) pageHandlesGesture = true;
+              if (scrollTarget && !pageHandlesGesture) scrollBy(stepScrollX, stepScrollY);
+              await sleep(dt);
             }
 
-
-            await sleep(dt);
-          }
-
-          dispatchTouch(el, 'touchend', e.x, e.y);
-          dispatchPointer(el, 'pointerup', e.x, e.y, { buttons: 0 });
-
-          // 惯性滚动：按 Android SplineOverScroller 模型，松手后的滑行距离由
-          // 松手速度决定。快速轻扫会冲过头，慢拖几乎不滑 —— 真机的“加速度”
-          // 就是这个速度依赖，而不是固定的距离倍数。
-          if (inertia && scrollTarget) {
-            const scrollDX = -dx;
-            const scrollDY = -dy;
-            const travel = Math.hypot(scrollDX, scrollDY);
-            let flingMs = 0;
-            let flingCss = 0;
-            if (travel > 0 && ms > 0) {
-              const velocityCss = travel / (ms / 1000);
-              const ppi = ppiForDpr(dpr);
-              flingCss = androidFlingDistance(velocityCss * dpr, ppi) / dpr;
-              flingMs = androidFlingDurationMs(velocityCss * dpr, ppi);
-              if (inertiaCapMs !== undefined) {
-                flingMs = Math.min(flingMs, Math.max(0, inertiaCapMs));
+            dispatchTouch(el, 'touchend', e.x, e.y);
+            dispatchPointer(el, 'pointerup', e.x, e.y, { buttons: 0 });
+            // Android fling, including the app scroll listener on each step.
+            if (inertia && scrollTarget && !pageHandlesGesture) {
+              const scrollDX = -dx;
+              const scrollDY = -dy;
+              const travel = Math.hypot(scrollDX, scrollDY);
+              let flingMs = 0;
+              let flingCss = 0;
+              if (travel > 0 && ms > 0) {
+                const velocityCss = travel / (ms / 1000);
+                const ppi = ppiForDpr(dpr);
+                flingCss = androidFlingDistance(velocityCss * dpr, ppi) / dpr;
+                flingMs = androidFlingDurationMs(velocityCss * dpr, ppi);
+                if (inertiaCapMs !== undefined) {
+                  flingMs = Math.min(flingMs, Math.max(0, inertiaCapMs));
+                }
+              }
+              if (flingCss > 0 && flingMs > 0) {
+                const unitX = scrollDX / travel;
+                const unitY = scrollDY / travel;
+                const flingStart = performance.now();
+                let appliedX = 0;
+                let appliedY = 0;
+                for (;;) {
+                  const progress = Math.min(1, (performance.now() - flingStart) / flingMs);
+                  const covered = flingCss * androidFlingProgress(progress);
+                  const wantX = unitX * covered;
+                  const wantY = unitY * covered;
+                  scrollBy(wantX - appliedX, wantY - appliedY);
+                  appliedX = wantX;
+                  appliedY = wantY;
+                  if (progress >= 1) break;
+                  await sleep(16);
+                }
               }
             }
-            if (flingCss > 0 && flingMs > 0) {
-              const unitX = scrollDX / travel;
-              const unitY = scrollDY / travel;
-              const flingStart = performance.now();
-              let appliedX = 0;
-              let appliedY = 0;
-              for (;;) {
-                const progress = Math.min(1, (performance.now() - flingStart) / flingMs);
-                const covered = flingCss * androidFlingProgress(progress);
-                const wantX = unitX * covered;
-                const wantY = unitY * covered;
-                scrollTarget.scrollBy({
-                  left: wantX - appliedX,
-                  top: wantY - appliedY,
-                  behavior: 'auto',
-                });
-                appliedX = wantX;
-                appliedY = wantY;
-                if (progress >= 1) break;
-                await sleep(16);
-              }
-            }
+          } finally {
+            listener?.onEnd();
           }
         })
         .catch(err => {

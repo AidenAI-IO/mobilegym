@@ -1,11 +1,12 @@
 import type { AppId, OSState } from '../types';
 import type { IntentPayload, ActivityResult } from './manifest';
-import type { StorageIsolationMode } from '../storageIsolation';
 
 interface OSApi {
   state: OSState & { activeAppId?: AppId | null };
   getState(): OSState & { activeAppId?: AppId | null };
   getAppRoute(appId?: AppId | string): AppRouteInfo | null;
+  /** Current route of one activity (an app's page started on top of another task included). */
+  getActivityRoute(activityId: string): AppRouteInfo | null;
   launchApp(id: AppId): void;
   launchTaskById(taskId: string): void;
   goHome(): void;
@@ -36,6 +37,7 @@ interface OSApi {
 
   notifications: {
     getState: () => import('../types').OSNotificationSnapshot;
+    setStatusBarOverflowHint: (value: boolean) => void;
     push: (input: Partial<import('../types').OSNotification> & Pick<import('../types').OSNotification, 'title'>) => import('../types').OSNotification;
     markRead: (id: string, read?: boolean) => void;
     dismiss: (id: string) => void;
@@ -146,16 +148,30 @@ interface SimApi {
   resetState(): Promise<void>;
   reset(seed?: number): Promise<void>;
   warmUpAllApps(): void;
-  /** 动态导入全部 app state 模块，确保 Zustand store 已注册（不依赖 lazy App 是否已挂载） */
+  /** 兼容保留的 no-op：所有 app state 模块已由 OSContext eager 加载并注册 */
   preloadAllAppStores(): Promise<void>;
-  /** 定向预加载指定 app 的 state 模块 */
+  /** 兼容保留的 no-op：所有 app state 模块已 eager 加载 */
   preloadAppStores(appIds: string[]): Promise<void>;
   waitForData(appIds?: string[]): Promise<void>;
+  /** The app's route table (os/navigation/routeTables.ts), or null when it has none. */
+  getRouteTable(appId: string): Promise<import('../navigation/routes').AppRoute[] | null>;
+  /** Name of the app's route a pathname renders, matched as react-router does, or null. */
+  matchRoute(appId: string, pathname: string): Promise<string | null>;
+  /** Resolve once the screen has caught up with the last input (os/idle.ts). */
+  waitForIdle(options?: import('../idle').WaitForIdleOptions): Promise<import('../idle').WaitForIdleResult>;
+  waitForStateCommit(): Promise<void>;
+  deviceQueryFailures(): { query: string; message: string }[];
+  /** Seed for RandomService; set per episode by the benchmark (os/RandomService.ts). */
+  setRandomSeed(seed: number): void;
+  getRandomSeed(): number;
+  idleState(): import('../idle').IdleState;
   getState(): { os: Record<string, unknown>; apps: Record<string, unknown> };
+  /** Export full simulator state including `os.fileSystem` blobs from the DeviceServer session. */
+  exportState(): Promise<{ os: Record<string, unknown>; apps: Record<string, unknown> }>;
   setState(
     patch: { apps?: Record<string, unknown>; os?: Record<string, unknown> },
     options?: { deep?: boolean; reload?: boolean },
-  ): void;
+  ): Promise<void>;
 }
 
 interface SimTimeApi {
@@ -168,6 +184,8 @@ interface SimTimeApi {
   setSpeed(speed: number): void;
   getSpeed(): number;
   getConfig(): { mode: 'real' | 'simulated'; simulatedTime?: string | number; flowing?: boolean; speed: number };
+  /** Simulated time when the page booted; relative data timestamps are anchored to it. */
+  getBootTime(): number;
 }
 
 interface SimLocationApi {
@@ -246,6 +264,8 @@ interface SimFSApi {
   getUriAsync(path: string): Promise<string | null>;
   formatSize?(bytes: number): string;
   getDisplayName?(path: string): string;
+  exportSnapshot(): Promise<import('../FileSystemService').FileSystemSnapshot>;
+  restoreSnapshot(snapshot: Record<string, unknown>): Promise<void>;
   refresh(): Promise<void>;
   reset(): Promise<void>;
 }
@@ -264,6 +284,8 @@ declare global {
   interface AppRouteInfo {
     app: string;
     path: string;
+    /** Index of this entry in the app's history (grows on push, same on replace). */
+    depth?: number;
   }
 
   type RequestIdleCallbackHandle = number;
@@ -282,7 +304,6 @@ declare global {
     __SIM_AI__?: SimAIApi;
     __SIM_FS__?: SimFSApi;
     __SIM_MEDIA__?: SimMediaApi;
-    __STORAGE_ISOLATION__?: { mode: StorageIsolationMode; namespace: string | null };
 
     __SIM_INPUT__?: import('../simInput').SimInputAPI;
     __SIM_QUERY__?: import('../simInput').SimQueryAPI;

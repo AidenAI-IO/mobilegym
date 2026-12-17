@@ -11,6 +11,7 @@ import { colors } from '../res/colors';
 import { IcNavForward, IcSymbolAdd, IcSymbolExpandMore, IcSymbolFavorites, IcSymbolFavoritesFill, IcSymbolSearch, IcSymbolSettings } from '../res/icons';
 import { strings } from '../res/strings';
 import { stringsEn } from '../res/strings.en';
+import { routes } from '../routes';
 
 function deriveSectionKey(contact: Contact): string {
   const explicit = (contact.sectionKey ?? '').trim();
@@ -28,12 +29,15 @@ const ContactRow: React.FC<{
   name: string;
   showDivider?: boolean;
   onClick?: () => void;
-}> = ({ name, showDivider = true, onClick }) => (
+  /** Tap binding from the page (bindNav), which tags the row; replaces onClick. */
+  bind?: React.ButtonHTMLAttributes<HTMLButtonElement>;
+}> = ({ name, showDivider = true, onClick, bind }) => (
   <div className="bg-app-surface">
     <button
       type="button"
       className="w-full px-6 py-4 flex items-center justify-between active:bg-black/5 text-left"
       onClick={onClick}
+      {...bind}
     >
       <span className="text-[18px] text-app-text">{name}</span>
       <IcNavForward className="w-5 h-5 text-gray-300" />
@@ -101,7 +105,7 @@ export const ContactsPage: React.FC = () => {
   const locale = useLocale();
   const isEnglish = locale === 'en';
   const contacts = useContactsList();
-  const { bindTap, go } = useContactsGestures();
+  const { bindNav } = useContactsGestures();
   const [searchParams] = useSearchParams();
   const favOnly = searchParams.get('fav') === 'true';
   const s = useAppStrings(strings, stringsEn);
@@ -163,7 +167,7 @@ export const ContactsPage: React.FC = () => {
     sectionRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const favoriteToggleProps = favOnly ? bindTap('contacts.favorites.off') : bindTap('contacts.favorites.on');
+  const favoriteToggleProps = favOnly ? bindNav(routes.contacts, { replace: true }) : bindNav(routes.contacts, { search: { fav: 'true' }, replace: true });
 
   return (
     <div className="h-full w-full bg-app-surface relative flex flex-col">
@@ -176,7 +180,7 @@ export const ContactsPage: React.FC = () => {
           <button
             type="button"
             aria-label={isEnglish ? 'Settings' : '设置'}
-            {...bindTap('settings.open.contacts')}
+            {...bindNav(routes.settingsContacts)}
             className="absolute right-5 top-2 w-10 h-10 rounded-full flex items-center justify-center active:bg-black/5"
           >
             <SymbolIcon name={IcSymbolSettings} size={24} className="text-gray-700" />
@@ -186,7 +190,7 @@ export const ContactsPage: React.FC = () => {
         <div className="px-6 pb-2">
           <button
             type="button"
-            {...bindTap('search.open')}
+            {...bindNav(routes.search)}
             className="w-full h-11 rounded-full bg-black/5 flex items-center px-4 text-[16px] text-gray-400 active:bg-black/10 text-left"
           >
             <SymbolIcon name={IcSymbolSearch} size={18} className="text-gray-400 mr-2" />
@@ -251,11 +255,9 @@ export const ContactsPage: React.FC = () => {
                   key={contact.id}
                   name={contact.displayName}
                   showDivider={index < list.length - 1}
-                  onClick={() => {
-                    // Browsing to a contact is not contacting them -- see the
-                    // note in SearchPage.openContact.
-                    go('contact.open', { contactId: contact.id });
-                  }}
+                  // Browsing to a contact is not contacting them -- see the
+                  // note in SearchPage.openContact.
+                  bind={bindNav(routes.contact, { params: { contactId: contact.id } })}
                 />
               ))}
             </div>
@@ -265,7 +267,7 @@ export const ContactsPage: React.FC = () => {
 
       <AlphabetIndex keys={sectionKeys.indexKeys} onPick={scrollTo} />
 
-      <ContactsFab label={isEnglish ? 'Create contact' : '新建联系人'} tapProps={bindTap('contact.new.open')} />
+      <ContactsFab label={isEnglish ? 'Create contact' : '新建联系人'} tapProps={bindNav(routes.contactsNew)} />
     </div>
   );
 };

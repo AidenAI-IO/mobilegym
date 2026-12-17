@@ -1,9 +1,10 @@
 /**
- * 离线路线快照：routes.json + localStorage 增量；起终点需在快照区域内匹配。
+ * 离线路线快照：DeviceServer catalog（routes.json）+ 单 episode 内存增量；起终点需在快照区域内匹配。
  */
+import { DeviceClient } from '../../../os/device/DeviceClient';
 import type { Locale } from '../../../os/locale';
-import type { OfflinePlaceRow } from './offlinePlaceStore';
-import { OFFLINE_SNAPSHOT_MAX_M } from './offlinePlaceStore';
+import type { OfflineRoutePayloadRaw, ResolveRouteQueryResult } from '../device';
+import { queryMapDevice } from './offlinePlaceStore';
 
 /** 内部双语文本对 */
 type BiText = { zh: string; en: string };
@@ -39,24 +40,6 @@ export type RouteTravelModeLike =
   | 'TRANSIT'
   | 'BICYCLING';
 
-/** 快照/缓存中的原始存储类型（字段可能是 BiText） */
-type OfflineRoutePayloadRaw = {
-  mode: string;
-  duration: string | BiText;
-  distance: string | BiText;
-  distance_meters: number;
-  duration_seconds: number;
-  encodedPolyline: string | null;
-  endLocation: { lat: number; lng: number } | null;
-  routeLabels?: string[];
-  steps: Array<{
-    instruction: string | BiText;
-    distance: string | BiText;
-    distanceMeters: number;
-    maneuver?: string;
-  }>;
-};
-
 function resolveRoutePayload(raw: OfflineRoutePayloadRaw, locale: Locale): OfflineRoutePayload {
   return {
     mode: raw.mode,
@@ -76,87 +59,27 @@ function resolveRoutePayload(raw: OfflineRoutePayloadRaw, locale: Locale): Offli
   };
 }
 
-const LS_ROUTES_KEY = 'map_offline_routes';
-const NEAR_POI_MATCH_M = 50;
-
-type RoutesSnapshot = {
-  location: { lat: number; lng: number };
-  routes: Record<string, OfflineRoutePayloadRaw>;
+let routeCache: { generation: number; routes: Record<string, OfflineRoutePayloadRaw> } = {
+  generation: -1,
+  routes: {},
 };
 
-let routesSnapshotPromise: Promise<RoutesSnapshot | null> | null = null;
-
-function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371000;
-  const toRad = (deg: number) => deg * (Math.PI / 180);
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-async function loadRoutesSnapshot(): Promise<RoutesSnapshot | null> {
-  if (!routesSnapshotPromise) {
-    routesSnapshotPromise = import('../data/routes.json').then(
-      (m) => (m.default ?? m) as RoutesSnapshot,
-      () => null,
-    );
-  }
-  return routesSnapshotPromise;
-}
-
-async function loadPlacesForMatch(): Promise<Record<string, OfflinePlaceRow> | null> {
-  try {
-    const m = await import('../data/places.json');
-    const snap = (m.default ?? m) as { places?: Record<string, OfflinePlaceRow> };
-    return snap.places ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function readRouteCache(): Record<string, OfflineRoutePayloadRaw> {
-  try {
-    const raw = localStorage.getItem(LS_ROUTES_KEY);
-    if (!raw) return {};
-    const p = JSON.parse(raw) as { routes?: Record<string, OfflineRoutePayloadRaw> };
-    return p.routes ?? {};
-  } catch {
-    return {};
+  const gen = DeviceClient.generation();
+  if (routeCache.generation !== gen) {
+    routeCache = { generation: gen, routes: {} };
   }
+  return routeCache.routes;
 }
 
-function writeRouteCache(routes: Record<string, OfflineRoutePayloadRaw>) {
-  try {
-    localStorage.setItem(LS_ROUTES_KEY, JSON.stringify({ routes }));
-  } catch {
-    /* quota */
-  }
+/** Reset the per-episode in-memory route cache (also clears automatically on session reset). */
+export function resetOfflineRouteCache(): void {
+  routeCache = { generation: DeviceClient.generation(), routes: {} };
 }
 
 export function cacheRouteByKey(routeKey: string, payload: OfflineRoutePayload) {
   const prev = readRouteCache();
   prev[routeKey] = payload;
-  writeRouteCache(prev);
-}
-
-function findNearestPlaceId(
-  lat: number,
-  lng: number,
-  places: Record<string, OfflinePlaceRow>,
-): string | null {
-  let best: string | null = null;
-  let bestD = Infinity;
-  for (const [id, p] of Object.entries(places)) {
-    const d = haversineMeters(lat, lng, p.lat, p.lng);
-    if (d < NEAR_POI_MATCH_M && d < bestD) {
-      bestD = d;
-      best = id;
-    }
-  }
-  return best;
 }
 
 function travelModeToRouteKey(mode: RouteTravelModeLike): 'WALKING' | 'DRIVING' | null {
@@ -181,32 +104,26 @@ export async function getOfflineRoutePayload(options: {
   const modeKey = travelModeToRouteKey(travelMode);
   if (!modeKey) return null;
 
-  const places = await loadPlacesForMatch();
-  if (!places) return null;
+  const resolved = await queryMapDevice<ResolveRouteQueryResult | null>('resolveRoute', {
+    origin,
+    destination,
+    mode: modeKey,
+  }).catch(() => null);
+  if (!resolved) return null;
 
-  const destId = findNearestPlaceId(destination.lat, destination.lng, places);
-  if (!destId) return null;
-
-  const snap = await loadRoutesSnapshot();
   const cache = readRouteCache();
 
-  const pick = (k: string): OfflineRoutePayload | null => {
-    const raw = cache[k] ?? snap?.routes?.[k] ?? null;
-    return raw ? resolveRoutePayload(raw, locale) : null;
-  };
-
-  if (snap?.location) {
-    const originNearSnap =
-      haversineMeters(origin.lat, origin.lng, snap.location.lat, snap.location.lng) <= OFFLINE_SNAPSHOT_MAX_M;
-    if (originNearSnap) {
-      const r = pick(`current>${destId}>${modeKey}`);
-      if (r) return r;
-    }
+  if (resolved.originNearSnap && resolved.currentKey) {
+    const raw = cache[resolved.currentKey] ?? resolved.currentRoute ?? null;
+    if (raw) return resolveRoutePayload(raw, locale);
   }
 
-  const originId = findNearestPlaceId(origin.lat, origin.lng, places);
-  if (!originId) return null;
-  return pick(`${originId}>${destId}>${modeKey}`);
+  if (resolved.pairKey) {
+    const raw = cache[resolved.pairKey] ?? resolved.pairRoute ?? null;
+    if (raw) return resolveRoutePayload(raw, locale);
+  }
+
+  return null;
 }
 
 export function makePointPairRouteCacheKey(

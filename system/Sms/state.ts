@@ -1,18 +1,20 @@
 import { useSyncExternalStore } from 'react';
-import { createAppStoreWithActions } from '../../os/createAppStore';
+import { createDeviceAppStore } from '../../os/device/deviceStore';
 import { SMS_CONFIG } from './data';
 import ContentResolver from '../../os/ContentResolver';
 import { ensureSmsProviderRegistered } from '../../os/providers/SmsProvider';
+import { createContentSnapshot } from '../../os/providers/contentSnapshot';
 import * as TimeService from '../../os/TimeService';
 import { NotificationService } from '../../os/NotificationService';
 import type { Conversation, Message } from './types';
+import { base36, nextStream } from '../../os/RandomService';
 
 // --- Helper functions ---
 
 type MessagesByConversationId = Record<string, Message[]>;
 
 const randomId = (prefix: string) =>
-  `${prefix}_${Math.random().toString(36).slice(2, 10)}${TimeService.now().toString(36).slice(-4)}`;
+  `${prefix}_${base36(nextStream(`smsApp.${prefix}`), 8)}${TimeService.now().toString(36).slice(-4)}`;
 
 // --- State & Actions interfaces ---
 
@@ -39,10 +41,13 @@ const initialState: SmsState = {
 
 // --- Store ---
 
-export const useSmsStore = createAppStoreWithActions<SmsState, SmsActions>(
+// State lives in the device server session (device/stateOnly.ts); the actions
+// below run here as before and every write is saved there.
+export const useSmsStore = createDeviceAppStore<SmsState, SmsActions>(
   'sms',
   initialState,
-  (set, get) => ({
+  { localKeys: ['_temp'], syncSetState: true },
+  (_device, set, get) => ({
     updateSettings(patch: Record<string, boolean>) {
       set(state => ({ settings: { ...state.settings, ...patch } }));
     },
@@ -60,15 +65,6 @@ export const useSmsStore = createAppStoreWithActions<SmsState, SmsActions>(
       set((state) => ({ _temp: { ...state._temp, pendingTimers: [] } }));
     },
   }),
-  {
-    partialize: (state) => {
-      const result: Record<string, any> = {};
-      for (const [k, v] of Object.entries(state)) {
-        if (typeof v !== 'function' && k !== '_temp') result[k] = v;
-      }
-      return result as Partial<SmsState>;
-    },
-  },
 );
 
 function buildSmsSnapshot(): { conversations: Conversation[]; messagesByConversationId: MessagesByConversationId } {
@@ -87,27 +83,12 @@ function getEmptySmsSnapshot(): { conversations: Conversation[]; messagesByConve
   return { conversations: [], messagesByConversationId: {} };
 }
 
-let _smsSnapshot: { conversations: Conversation[]; messagesByConversationId: MessagesByConversationId } | null = null;
-
-function ensureSmsSnapshot(): { conversations: Conversation[]; messagesByConversationId: MessagesByConversationId } {
-  if (_smsSnapshot) return _smsSnapshot;
-  _smsSnapshot = buildSmsSnapshot();
-  return _smsSnapshot;
-}
-
-function subscribeSms(listener: () => void): () => void {
-  return ContentResolver.registerContentObserver('content://sms', () => {
-    _smsSnapshot = buildSmsSnapshot();
-    listener();
-  });
-}
-
-function getSmsSnapshot() {
-  return ensureSmsSnapshot();
-}
+// Read again after any change to the messages, also one made while no page was showing them.
+const smsSnapshot = createContentSnapshot('content://sms', buildSmsSnapshot);
+const EMPTY_SMS_SNAPSHOT = getEmptySmsSnapshot();
 
 export function useSmsProviderState(): { conversations: Conversation[]; messagesByConversationId: MessagesByConversationId } {
-  return useSyncExternalStore(subscribeSms, getSmsSnapshot, getEmptySmsSnapshot);
+  return useSyncExternalStore(smsSnapshot.subscribe, smsSnapshot.get, () => EMPTY_SMS_SNAPSHOT);
 }
 
 /** Check whether a string looks like a valid phone number.
@@ -120,10 +101,6 @@ export function isValidPhoneNumber(value: string): boolean {
 export function ensureConversation(recipient: string, phoneNumber?: string): string {
   const normalized = recipient.trim();
   if (!normalized) return '';
-  const existing = ContentResolver.query<Conversation>(
-    `content://sms/conversations?sender=${encodeURIComponent(normalized)}`,
-  ).items[0];
-  if (existing) return existing.id;
   const uri = ContentResolver.insert('content://sms/conversations', {
     sender: normalized,
     ...(phoneNumber ? { phoneNumber } : {}),
@@ -191,5 +168,5 @@ export function sendMessage(conversationId: string, content: string): void {
 }
 
 export function getUnreadCount(): number {
-  return ensureSmsSnapshot().conversations.filter((conversation) => conversation.isUnread).length;
+  return smsSnapshot.get().conversations.filter((conversation) => conversation.isUnread).length;
 }

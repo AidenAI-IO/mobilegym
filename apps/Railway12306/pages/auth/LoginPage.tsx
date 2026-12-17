@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { useAppNavigate } from '../../navigation';
 import { useRailwayStore } from '../../state';
 import { useRailwayGestures } from '../../hooks/useRailwayGestures';
 import { IcNavBack } from '../../res/icons';
+import { routes } from '../../routes';
 
 export const RailwayLoginPage: React.FC = () => {
-  const { go } = useAppNavigate();
-  const { bindBack } = useRailwayGestures();
+  const { bindBack, bindNav, bindTap, nav } = useRailwayGestures();
   const { login } = useRailwayStore();
   const [tab, setTab] = useState<'account' | 'fingerprint'>('account');
   const [username, setUsername] = useState('');
@@ -14,15 +13,15 @@ export const RailwayLoginPage: React.FC = () => {
   const [showNotice, setShowNotice] = useState(true);
   const [error, setError] = useState('');
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
     if (!username) return;
     setError('');
-    const res = login(username, password || undefined);
+    const res = await login(username, password || undefined);
     if (!res.ok) {
       setError(res.reason === 'wrong_password' ? '密码错误' : res.reason === 'no_account' ? '账号不存在' : '登录失败');
       return;
     }
-    go('auth.login.success');
+    nav.replace(routes.home);
   };
 
   const canSubmit = tab === 'account' ? Boolean(username.trim() && password) : Boolean(username.trim());
@@ -92,20 +91,20 @@ export const RailwayLoginPage: React.FC = () => {
             </div>
 
             <div className="flex justify-end">
-              <button className="text-[12px] text-gray-400" onClick={() => go('auth.forgotPassword.open')}>忘记密码？</button>
+              <button className="text-[12px] text-gray-400" {...bindNav(routes.authForgotPassword)}>忘记密码？</button>
             </div>
           </div>
 
           <div className="w-full mt-6 space-y-3">
             <button
-              onClick={handleLogin}
+              {...bindTap<HTMLButtonElement>({ kind: 'action', id: 'railway.auth.login' }, { onTrigger: () => { void handleLogin(); } })}
               disabled={!canSubmit}
               className={`w-full h-11 rounded-md text-[15px] font-medium ${canSubmit ? 'bg-[#1b77ff] text-white active:bg-[#196be6]' : 'bg-[#cfe2ff] text-white'}`}
             >
               登录
             </button>
             <button
-              onClick={() => go('auth.register.open')}
+              {...bindNav(routes.authRegister)}
               className="w-full h-11 rounded-md text-[15px] font-medium bg-white border border-gray-200 text-gray-600 active:bg-gray-50"
             >
               注册
