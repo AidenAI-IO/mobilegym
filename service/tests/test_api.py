@@ -237,3 +237,30 @@ async def test_contact_validation_and_sequence_conflicts(api):
     env.page.evaluate.side_effect = [False, True]
     assert (await c.post(a + "/input", headers=auth, json={"type": "move", "point": [1, 2]})).status_code == 409
     assert (await c.post(a + "/input", headers=auth, json={**start, "activation": [201, 2]})).status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_capacity_tracks_owned_slots_without_disclosing_phone_identity(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    assert (await client.get("/v1/capacity", headers=auth)).status_code == 403
+    response = await client.get("/v1/capacity", headers=headers("service"))
+    assert response.json() == dict(capacity=2, available=1, active=1, opening=0, closing=0, failed_cleanup=0)
+    assert (await client.delete(path, headers=auth)).status_code == 204
+    assert (await client.get("/v1/capacity", headers=headers("service"))).json()["available"] == 2
+
+
+@pytest.mark.asyncio
+async def test_lossless_screenshot_and_scroll_stay_in_the_requested_session(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    _, other = await allocate(client)
+    page = next(iter(pool.active.values())).env.page
+    page.screenshot.return_value = b"png"
+    page.evaluate.return_value = 48.5
+    assert (await client.get(path + "/scroll", headers=other)).status_code == 404
+    assert (await client.get(path + "/scroll", headers=auth)).json()["scroll_top"] == 48.5
+    result = await client.get(path + "/screenshot?format=png", headers=auth)
+    assert result.headers["content-type"] == "image/png"
+    page.screenshot.assert_awaited_once_with(type="png")
+    assert (await client.get(path + "/screenshot?format=invalid", headers=auth)).status_code == 422

@@ -6,7 +6,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -72,10 +72,25 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
     async def health():
         return {"status": "ok", "api_version": 1}
 
-    @app.post("/v1/sessions", status_code=201)
-    async def create(body: Lease, token: str = Depends(bearer)) -> CreatedSession:
+    def service_owner(token: str = Depends(bearer)):
         if not secrets.compare_digest(key, token):
             raise HTTPException(403, "Invalid service key")
+
+    @app.get("/v1/capacity", dependencies=[Depends(service_owner)])
+    async def capacity():
+        active = len(sessions.active)
+        closing = len(sessions.closing)
+        return {
+            "capacity": sessions.capacity,
+            "active": active,
+            "opening": sessions.opening,
+            "closing": closing,
+            "failed_cleanup": sum(task.done() for task in sessions.closing),
+            "available": max(0, sessions.capacity - active - sessions.opening - closing),
+        }
+
+    @app.post("/v1/sessions", status_code=201, dependencies=[Depends(service_owner)])
+    async def create(body: Lease) -> CreatedSession:
         try:
             return await sessions.create(body.ttl_sec)
         except RuntimeError as exc:
@@ -175,10 +190,20 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
     async def route(phone: Phone):
         return await phone.env.get_route()
 
+    @app.get(path + "/scroll")
+    async def scroll(phone: Phone):
+        offset = await phone.env.page.evaluate(
+            """() => document.querySelector('[data-scroll-container="main"]')?.scrollTop ?? null"""
+        )
+        return {"scroll_top": offset}
+
     jpeg = {200: {"content": {"image/jpeg": {}}}}
 
-    @app.get(path + "/screenshot", response_class=Response, responses=jpeg)
-    async def screenshot(phone: Phone):
+    @app.get(path + "/screenshot", response_class=Response,
+             responses={200: {"content": {"image/jpeg": {}, "image/png": {}}}})
+    async def screenshot(phone: Phone, format: Literal["jpeg", "png"] = "jpeg"):
+        if format == "png":
+            return Response(await phone.env.page.screenshot(type="png"), media_type="image/png")
         data = await phone.env.page.screenshot(type="jpeg", quality=80)
         return Response(data, media_type="image/jpeg")
 

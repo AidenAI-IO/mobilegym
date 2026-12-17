@@ -188,6 +188,29 @@ defaults to `text/plain`. The simulator applies state first and writes files
 in order. If a write fails, reset before trying again because earlier changes
 can persist.
 
+## Operate a persistent instance
+
+Run `docker compose -f service/compose.yaml -f service/compose.host.yaml up -d --build --wait`
+on a Docker host with the service key provisioned outside the checkout. The
+host override enables restart on daemon restart or process exit. Configure a
+private tunnel from clients or terminate TLS at an authenticated reverse proxy.
+Only port 9090 on host loopback is published. Keep the web preview private.
+Use one API worker per instance. Start with two phones and size memory and
+shared memory under representative load before raising capacity.
+
+Poll `/health` for process liveness and `GET /v1/capacity` with the service
+bearer key for active, opening, closing and available slots. Alert on a nonzero
+`failed_cleanup` or persistent exhaustion. Inspect `docker compose -f service/compose.yaml logs --tail 100 api`.
+A failed health probe alone does not restart a running container. Drain clients
+before restarting, rotating the key, upgrading or rolling back to a known Git
+revision. Recreate both containers together with the same Compose command
+and `--force-recreate`. A restart discards all in-memory sessions. Clients
+must reset before their next task and must never replay an interrupted action.
+
+Use the session token with `GET /scroll` to read the main scroll container's
+`scroll_top` in CSS pixels (null if absent). Use `GET /screenshot?format=png`
+for a lossless frame when the client will re-encode the image.
+
 ## Offline tests
 
 ```bash
