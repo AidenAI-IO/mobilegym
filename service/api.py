@@ -84,10 +84,13 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
     async def renew(phone: Phone, body: Lease) -> SessionInfo:
         return phone.renew(body.ttl_sec)
 
-    @app.delete(path, status_code=204)
+    @app.delete(path, status_code=204, responses={202: {"description": "Cleanup still running"}})
     async def release(phone: Phone):
-        await sessions.close(phone)
-        return Response(status_code=204)
+        try:
+            closed = await sessions.close(phone)
+        except RuntimeError as exc:
+            raise HTTPException(503, "Phone cleanup failed") from exc
+        return Response(status_code=204 if closed else 202)
 
     @app.post(path + "/reset", status_code=204)
     async def reset(phone: Phone, body: Reset):

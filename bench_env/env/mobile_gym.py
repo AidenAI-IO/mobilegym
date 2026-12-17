@@ -657,20 +657,21 @@ class MobileGymEnv(BaseMobileEnv):
 
     async def close(self) -> None:
         """Close browser and release resources (only those we own)."""
-        try:
-            # 总是关闭 page
-            if self._page:
-                await self._page.close()
-            # 只关闭自己创建的 context
-            if self._owns_context and self._context:
-                await self._context.close()
-            # 只关闭自己创建的 browser
-            if self._owns_browser and self._browser:
-                await self._browser.close()
-            if self._pw:
-                await self._pw.stop()
-        except Exception as e:
-            logger.debug(f"Error during MobileGymEnv.close(): {type(e).__name__}: {e}")
+        # An already closed page must not prevent browser and driver cleanup.
+        resources = [
+            self._page,
+            self._context if self._owns_context else None,
+            self._browser if self._owns_browser else None,
+        ]
+        for resource in resources:
+            if resource is not None:
+                try:
+                    await resource.close()
+                except Exception as exc:
+                    logger.debug("Error closing %s: %s", type(resource).__name__, exc)
+        if self._pw is not None:
+            # Let the session manager know if the owning driver cannot stop.
+            await self._pw.stop()
         self._pw = self._browser = self._context = self._page = None
 
     async def restart(self) -> "MobileGymEnv":

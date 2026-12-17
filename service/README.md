@@ -78,7 +78,7 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | --- | --- |
 | GET | Read the ID and expiry |
 | POST /renew | Set a new lifetime from now using the creation body |
-| DELETE | Release the phone and return 204 |
+| DELETE | Revoke access immediately. Return 204 once closed or 202 if cleanup continues after 15 seconds |
 | POST /reset | Reset and preload optional `app_ids`, then return 204 |
 | GET /screenshot | Return the current screen as JPEG |
 | POST /actions | Apply one action and return its resulting JPEG in the same response |
@@ -93,7 +93,7 @@ An action includes the simulator's normal settling delay and capture.
 `Server-Timing` reports server processing through response preparation in
 milliseconds. Record client elapsed time separately for transport comparisons.
 
-- A full instance returns 429 with `Retry-After`. Starting and closing phones count towards capacity.
+- A full instance returns 429 with `Retry-After`. Starting and closing phones count towards capacity. A failed cleanup keeps its slot reserved until restart.
 - Missing credentials return 401. An invalid creation key returns 403.
   A missing, released, expired or mismatched session returns 404.
 - Send one operation at a time per phone. Overlap returns 409. Renew before

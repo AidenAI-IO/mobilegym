@@ -16,6 +16,7 @@ from bench_env.env import MobileGymEnv
 from .models import CreatedSession, SessionInfo
 
 log = logging.getLogger(__name__)
+CLOSE_WAIT_SEC = 15
 
 
 @dataclass
@@ -80,20 +81,25 @@ class Sessions:
         finally:
             session.busy = False
 
-    async def close(self, session: Session):
+    async def close(self, session: Session) -> bool:
         # Remove the route first. Cancellation of a request must not cancel cleanup.
         self.active.pop(session.id, None)
-        task = asyncio.create_task(self._cleanup(session))
+        task = asyncio.create_task(session.env.close())
         self.closing.add(task)
-        task.add_done_callback(self.closing.discard)
-        await asyncio.shield(task)
+        task.add_done_callback(self._closed)
+        # Bound only the HTTP wait. A slow browser still occupies its slot.
+        done, _ = await asyncio.wait({task}, timeout=CLOSE_WAIT_SEC)
+        if not done:
+            log.warning("Phone cleanup is still running")
+            return False
+        task.result()
+        return True
 
-    async def _cleanup(self, session: Session):
-        try:
-            async with asyncio.timeout(15):
-                await session.env.close()
-        except Exception:
-            log.exception("Phone cleanup failed")
+    def _closed(self, task: asyncio.Task):
+        if task.cancelled() or task.exception() is not None:
+            log.error("Phone cleanup failed. Keeping the slot reserved until shutdown.")
+            return
+        self.closing.discard(task)
 
     async def reap(self):
         while True:
@@ -101,7 +107,14 @@ class Sessions:
             for session in list(self.active.values()):
                 if (not session.busy and session.deadline <= time.monotonic()
                         and session.id in self.active):
-                    await self.close(session)
+                    try:
+                        await self.close(session)
+                    except Exception:
+                        log.exception("Expired phone cleanup failed")
 
     async def shutdown(self):
-        await asyncio.gather(*(self.close(s) for s in list(self.active.values())), *self.closing)
+        await asyncio.gather(*(self.close(s) for s in list(self.active.values())), return_exceptions=True)
+        if self.closing:
+            _, pending = await asyncio.wait(self.closing, timeout=CLOSE_WAIT_SEC)
+            if pending:
+                log.error("%d phone cleanups still pending at shutdown", len(pending))

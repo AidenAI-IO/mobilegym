@@ -6,10 +6,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 
-from bench_env.env import ActionType
+from bench_env.env import ActionType, MobileGymEnv
 from service.api import create_app
-from service.sessions import Sessions
+from service.sessions import Session, Sessions
 
 
 def headers(token):
@@ -23,7 +24,7 @@ async def allocate(client, ttl=60):
     return f"/v1/sessions/{data['id']}", headers(data["token"])
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def api():
     pool = Sessions(2, AsyncMock)
     app = create_app(key="service", sessions=pool)
@@ -62,7 +63,8 @@ async def test_owner_and_action_isolation(api):
 
 
 @pytest.mark.asyncio
-async def test_opening_and_closing_count_against_capacity(api):
+@pytest.mark.parametrize("slow", [False, True])
+async def test_opening_and_closing_count_against_capacity(api, monkeypatch, slow):
     c, pool = api
     pool.capacity = 1
     env = AsyncMock()
@@ -82,13 +84,20 @@ async def test_opening_and_closing_count_against_capacity(api):
     path, h = await creating
     entered.clear()
     resume.clear()
+    if slow:
+        monkeypatch.setattr("service.sessions.CLOSE_WAIT_SEC", 0.02)
     env.close.side_effect = pause
     closing = asyncio.create_task(c.delete(path, headers=h))
     await asyncio.wait_for(entered.wait(), 2)
+    if slow:
+        assert (await asyncio.wait_for(closing, 1)).status_code == 202
+        assert pool.closing
     assert (await c.get(path, headers=h)).status_code == 404
     assert (await c.post("/v1/sessions", json={}, headers=headers("service"))).status_code == 429
     resume.set()
-    assert (await closing).status_code == 204
+    if not slow:
+        assert (await closing).status_code == 204
+    await asyncio.wait_for(asyncio.gather(*pool.closing), 1)
     await allocate(c)
 
 
@@ -139,3 +148,19 @@ async def test_motion_accepts_whole_json_numbers_without_truncation(api):
     assert response.status_code == 200
     env.step.assert_awaited_once()
     assert env.step.await_args.args[0].data["duration"] == 450
+
+
+@pytest.mark.asyncio
+async def test_page_failure_still_stops_driver_and_failed_stop_holds_slot():
+    env = MobileGymEnv(url="http://localhost")
+    env._page, env._context, env._browser, env._pw = (AsyncMock() for _ in range(4))
+    env._page.close.side_effect = RuntimeError("page closed")
+    env._pw.stop.side_effect = RuntimeError("driver failed to stop")
+    pool = Sessions(1, lambda: env)
+    with pytest.raises(RuntimeError, match="driver failed"):
+        await pool.close(Session(env))
+    env._context.close.assert_awaited_once()
+    env._browser.close.assert_awaited_once()
+    env._pw.stop.assert_awaited_once()
+    assert len(pool.closing) == 1
+    await pool.shutdown()
