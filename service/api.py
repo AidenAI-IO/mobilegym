@@ -1,0 +1,138 @@
+"""Virtual phone endpoints. Run one worker per instance."""
+
+import asyncio
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
+
+from bench_env.env import MobileGymEnv
+from .models import CreatedSession, Lease, OpenApp, PhoneAction, Reset, SessionInfo, to_action
+from .sessions import Session, Sessions
+
+
+def bearer(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+    if auth is None or not auth.credentials.isascii():
+        raise HTTPException(401, "Bearer token required", headers={"WWW-Authenticate": "Bearer"})
+    return auth.credentials
+
+
+def create_app(*, key: str, sessions: Sessions) -> FastAPI:
+    if not key or not key.isascii() or any(c.isspace() for c in key):
+        raise ValueError("Set MOBILEGYM_API_KEY to a nonempty ASCII token without spaces")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        reaper = asyncio.create_task(sessions.reap())
+        try:
+            yield
+        finally:
+            reaper.cancel()
+            await asyncio.gather(reaper, return_exceptions=True)
+            await sessions.shutdown()
+
+    app = FastAPI(title="MobileGym", version="1.0.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def timing(request: Request, call_next):
+        started = time.monotonic()
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Server-Timing"] = f"mobilegym;dur={(time.monotonic() - started) * 1000:.2f}"
+        return response
+
+    @app.exception_handler(PlaywrightTimeoutError)
+    @app.exception_handler(TimeoutError)
+    async def timeout(request, exc):
+        return JSONResponse({"detail": "Simulator timed out"}, status_code=504)
+
+    @app.exception_handler(PlaywrightError)
+    async def browser_error(request, exc):
+        return JSONResponse({"detail": "Simulator unavailable"}, status_code=503)
+
+    async def acquire(session_id: str, token: str = Depends(bearer)):
+        async with sessions.use(session_id, token) as session:
+            yield session
+
+    Phone = Annotated[Session, Depends(acquire, scope="function")]
+    path = "/v1/sessions/{session_id}"
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "api_version": 1}
+
+    @app.post("/v1/sessions", status_code=201)
+    async def create(body: Lease, token: str = Depends(bearer)) -> CreatedSession:
+        if not secrets.compare_digest(key, token):
+            raise HTTPException(403, "Invalid service key")
+        try:
+            return await sessions.create(body.ttl_sec)
+        except RuntimeError as exc:
+            raise HTTPException(503, "Phone startup failed") from exc
+
+    @app.get(path)
+    async def info(phone: Phone) -> SessionInfo:
+        return phone.info()
+
+    @app.post(path + "/renew")
+    async def renew(phone: Phone, body: Lease) -> SessionInfo:
+        return phone.renew(body.ttl_sec)
+
+    @app.delete(path, status_code=204, responses={202: {"description": "Cleanup still running"}})
+    async def release(phone: Phone):
+        try:
+            closed = await sessions.close(phone)
+        except RuntimeError as exc:
+            raise HTTPException(503, "Phone cleanup failed") from exc
+        return Response(status_code=204 if closed else 202)
+
+    @app.post(path + "/reset", status_code=204)
+    async def reset(phone: Phone, body: Reset):
+        try:
+            await phone.env.reset(app_ids=body.app_ids)
+        except RuntimeError as exc:
+            raise HTTPException(503, "Reset failed") from exc
+        return Response(status_code=204)
+
+    @app.get(path + "/state")
+    async def state(phone: Phone):
+        try:
+            return await phone.env.get_state()
+        except RuntimeError as exc:
+            raise HTTPException(503, "State unavailable") from exc
+
+    @app.get(path + "/route")
+    async def route(phone: Phone):
+        return await phone.env.get_route()
+
+    jpeg = {200: {"content": {"image/jpeg": {}}}}
+
+    @app.get(path + "/screenshot", response_class=Response, responses=jpeg)
+    async def screenshot(phone: Phone):
+        data = await phone.env.page.screenshot(type="jpeg", quality=80)
+        return Response(data, media_type="image/jpeg")
+
+    @app.post(path + "/actions", response_class=Response, responses=jpeg)
+    async def act(phone: Phone, body: PhoneAction):
+        if isinstance(body, OpenApp) and body.value not in MobileGymEnv.APP_NAME_MAP.values():
+            raise HTTPException(422, "Unknown app ID")
+        step = await phone.env.step(to_action(body))
+        return Response(step.observation.screenshot_bytes, media_type="image/jpeg")
+
+    return app
+
+
+def from_env() -> FastAPI:
+    url = os.getenv("MOBILEGYM_WEB_URL", "http://127.0.0.1:4173")
+    capacity = int(os.getenv("MOBILEGYM_CAPACITY", "2"))
+
+    def new_phone():
+        return MobileGymEnv(url=url, headless=True, verbose=False)
+
+    return create_app(key=os.getenv("MOBILEGYM_API_KEY", ""), sessions=Sessions(capacity, new_phone))
