@@ -12,6 +12,23 @@ class MNKRequestError(ValueError):
 ToolCall = tuple[str, dict[str, Any]]
 ToolInvoker = Callable[[str, dict[str, Any]], dict[str, Any]]
 MAX_MOTION_DURATION_MS = 10_000
+MAX_SWIPE_HOLD_MS = 10_000
+MAX_SWIPE_STEPS = 1_000
+
+
+def motion_timing(params: dict[str, Any]) -> dict[str, int]:
+    options = {}
+    for key, minimum, maximum in (
+        ("hold_before_ms", 0, MAX_SWIPE_HOLD_MS),
+        ("hold_after_ms", 0, MAX_SWIPE_HOLD_MS),
+        ("steps", 1, MAX_SWIPE_STEPS),
+    ):
+        if key in params:
+            value = _int(params[key], key)
+            if not minimum <= value <= maximum:
+                raise MNKRequestError(f"{key} must be in range [{minimum}, {maximum}]")
+            options[key] = value
+    return options
 
 
 def validate_insert_text(text):
@@ -81,6 +98,7 @@ def mnk_tool_calls(payload: dict[str, Any]) -> list[ToolCall]:
         duration_ms = _non_negative_int(params.get("duration_ms", 0), "duration_ms")
         if duration_ms > MAX_MOTION_DURATION_MS:
             raise MNKRequestError(f"duration_ms must be in range [0, {MAX_MOTION_DURATION_MS}]")
+        gesture.update(motion_timing(params))
         # The Go provider uses zero/omitted duration for backend defaults.
         if duration_ms > 0:
             gesture["duration_ms"] = duration_ms

@@ -39,6 +39,8 @@ export interface SimInputAPI {
       coords?: SimCoordSpace;
       /** physical->css 的缩放系数（默认使用 SIMULATOR_CONFIG.framework.dpr） */
       dpr?: number;
+      holdBeforeMs?: number;
+      holdAfterMs?: number;
       /** 手指滑动时长（ms） */
       ms?: number;
       /** 手指滑动采样步数 */
@@ -66,6 +68,7 @@ export interface SimInputAPI {
       dpr?: number;
       /** 起点长按等待时长（ms，默认 500） */
       holdMs?: number;
+      holdAfterMs?: number;
       /** 拖动过程时长（ms，默认 400） */
       ms?: number;
       /** 拖动采样步数（默认 10） */
@@ -638,7 +641,7 @@ export function initSimInput(): void {
         .then(async () => {
           // 滑动时长和步数
           const ms = Math.max(0, opts?.ms ?? 300);
-          const steps = Math.max(2, opts?.steps ?? 10);
+          const steps = Math.max(1, opts?.steps ?? 10);
           const inertia = opts?.inertia ?? true;
           const inertiaCapMs = opts?.inertiaMs;
 
@@ -689,6 +692,8 @@ export function initSimInput(): void {
           dispatchTouch(el, 'touchstart', s.x, s.y);
           dispatchPointer(el, 'pointerdown', s.x, s.y, { buttons: 1 });
 
+          if (opts?.holdBeforeMs) await sleep(opts.holdBeforeMs);
+
           // 分步发送 touchmove 并同步滚动
           const dt = ms / steps;
           for (let i = 1; i <= steps; i++) {
@@ -712,13 +717,14 @@ export function initSimInput(): void {
             await sleep(dt);
           }
 
+          if (opts?.holdAfterMs) await sleep(opts.holdAfterMs);
           dispatchTouch(el, 'touchend', e.x, e.y);
           dispatchPointer(el, 'pointerup', e.x, e.y, { buttons: 0 });
 
           // 惯性滚动：按 Android SplineOverScroller 模型，松手后的滑行距离由
           // 松手速度决定。快速轻扫会冲过头，慢拖几乎不滑 —— 真机的“加速度”
           // 就是这个速度依赖，而不是固定的距离倍数。
-          if (inertia && scrollTarget) {
+          if (inertia && !opts?.holdAfterMs && scrollTarget) {
             const scrollDX = -dx;
             const scrollDY = -dy;
             const travel = Math.hypot(scrollDX, scrollDY);
@@ -797,7 +803,7 @@ export function initSimInput(): void {
 
       const holdMs = Math.max(0, opts?.holdMs ?? 500);
       const ms = Math.max(0, opts?.ms ?? 400);
-      const steps = Math.max(2, opts?.steps ?? 10);
+      const steps = Math.max(1, opts?.steps ?? 10);
 
       const el = elFromPoint(s.x, s.y) || document.body;
 
@@ -823,6 +829,7 @@ export function initSimInput(): void {
       }
 
       // 4. release
+      if (opts?.holdAfterMs) await sleep(opts.holdAfterMs);
       dispatchTouch(el, 'touchend', e.x, e.y);
       dispatchPointer(el, 'pointerup', e.x, e.y, { buttons: 0 });
     },

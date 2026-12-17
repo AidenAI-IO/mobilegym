@@ -79,6 +79,11 @@ The Go agent sends normalized 0-1000 click, double-click, swipe, drag, keypress,
 move, and vertical scroll operations to this endpoint. A successful request
 returns `{"success": true}`.
 
+Swipe and drag accept `steps` (1–1000), `hold_before_ms` and `hold_after_ms`
+(0–10000 each). By default, both use 10 steps. Drag waits 500 ms before
+moving and swipe starts immediately. A hold at the destination prevents
+inertial scrolling on release.
+
 ```bash
 curl -X POST http://localhost:8888/api/providers/mnk \
   -H "Content-Type: application/json" \

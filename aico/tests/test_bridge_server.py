@@ -760,7 +760,8 @@ def test_provider_mnk_preserves_motion_duration_to_environment(operation, durati
     with RunningBridge() as bridge:
         status, _ = start_episode(bridge)
         assert status == 200
-        params = {"path": [[500, 800], [500, 400]], "button": "left"}
+        timing = {"steps": 5, "hold_before_ms": 500, "hold_after_ms": 250} if duration_ms else {}
+        params = {"path": [[500, 800], [500, 400]], "button": "left", **timing}
         if duration_ms is not None:
             params["duration_ms"] = duration_ms
 
@@ -782,6 +783,7 @@ def test_provider_mnk_preserves_motion_duration_to_environment(operation, durati
                 "point1": [500.0, 800.0],
                 "point2": [500.0, 400.0],
                 "duration": expected_duration,
+                **timing,
             },
         }
 

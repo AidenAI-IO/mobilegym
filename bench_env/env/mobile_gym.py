@@ -142,7 +142,10 @@ class SwipeHandler(ActionHandler):
         duration = int(action.data.get("duration", 400))
         if self.env.verbose:
             _log_env_info(self.env, f"SWIPE: ({x1:.0f}, {y1:.0f}) -> ({x2:.0f}, {y2:.0f}), duration={duration}ms")
-        await self.env._swipe((x1, y1), (x2, y2), duration=duration)
+        await self.env._swipe(
+            (x1, y1), (x2, y2), duration=duration,
+            **{k: action.data[k] for k in ("steps", "hold_before_ms", "hold_after_ms") if k in action.data},
+        )
         return None
 
 
@@ -185,7 +188,10 @@ class DragHandler(ActionHandler):
         duration = int(action.data.get("duration", 400))
         if self.env.verbose:
             _log_env_info(self.env, f"DRAG: ({x1:.0f}, {y1:.0f}) -> ({x2:.0f}, {y2:.0f}), duration={duration}ms")
-        await self.env._drag((x1, y1), (x2, y2), duration=duration)
+        await self.env._drag(
+            (x1, y1), (x2, y2), duration=duration,
+            **{k: action.data[k] for k in ("steps", "hold_before_ms", "hold_after_ms") if k in action.data},
+        )
         return None
 
 
@@ -1180,27 +1186,49 @@ class MobileGymEnv(BaseMobileEnv):
                 await self.page.keyboard.press("Backspace")
             await self.page.keyboard.type(text, delay=0)
 
-    async def _swipe(self, start: Tuple[float, float], end: Tuple[float, float], duration: int = 400) -> None:
+    async def _swipe(
+        self, start: Tuple[float, float], end: Tuple[float, float], duration: int = 400,
+        *, steps: int = 10, hold_before_ms: int = 0, hold_after_ms: int = 0,
+    ) -> None:
+        await self._motion("swipe", start, end, duration, steps, hold_before_ms, hold_after_ms)
+
+    async def _motion(
+        self, kind: str, start: Tuple[float, float], end: Tuple[float, float],
+        duration: int, steps: int, hold_before_ms: int, hold_after_ms: int,
+    ) -> None:
         x1, y1 = start
         x2, y2 = end
+        hold_key = "holdMs" if kind == "drag" else "holdBeforeMs"
         try:
             used = await self.page.evaluate(
-                """async ({sx,sy,ex,ey,d}) => {
-                    if (window.__SIM_INPUT__?.swipe) { await window.__SIM_INPUT__.swipe({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; }
-                    return false;
+                """async ({kind, start, end, opts}) => {
+                    if (!window.__SIM_INPUT__?.[kind]) return false;
+                    await window.__SIM_INPUT__[kind](start, end, opts);
+                    return true;
                 }""",
-                {"sx": x1/self.dpr, "sy": y1/self.dpr, "ex": x2/self.dpr, "ey": y2/self.dpr, "d": duration},
+                {
+                    "kind": kind,
+                    "start": {"x": x1/self.dpr, "y": y1/self.dpr},
+                    "end": {"x": x2/self.dpr, "y": y2/self.dpr},
+                    "opts": {"ms": duration, "steps": steps, hold_key: hold_before_ms, "holdAfterMs": hold_after_ms},
+                },
             )
             if used:
                 return
         except Exception as e:
-            logger.debug(f"__SIM_INPUT__.swipe failed, falling back to mouse: {type(e).__name__}")
+            logger.debug(f"__SIM_INPUT__.{kind} failed, falling back to mouse: {type(e).__name__}")
         cx1, cy1 = self._p2c(x1, y1)
         cx2, cy2 = self._p2c(x2, y2)
         await self.page.mouse.move(cx1, cy1)
         await self.page.mouse.down()
-        await self.page.mouse.move(cx2, cy2, steps=10)
-        await self.page.mouse.up()
+        try:
+            if hold_before_ms:
+                await asyncio.sleep(hold_before_ms / 1000)
+            await self.page.mouse.move(cx2, cy2, steps=steps)
+            if hold_after_ms:
+                await asyncio.sleep(hold_after_ms / 1000)
+        finally:
+            await self.page.mouse.up()
 
     async def _back(self) -> None:
         try:
@@ -1223,28 +1251,11 @@ class MobileGymEnv(BaseMobileEnv):
             logger.debug(f"__OS__.goHome() failed, navigating to URL: {type(e).__name__}")
             await self.page.goto(self.url, wait_until="domcontentloaded")
 
-    async def _drag(self, start: Tuple[float, float], end: Tuple[float, float], duration: int = 400) -> None:
-        x1, y1 = start
-        x2, y2 = end
-        try:
-            used = await self.page.evaluate(
-                """async ({sx,sy,ex,ey,d}) => {
-                    if (window.__SIM_INPUT__?.drag) { await window.__SIM_INPUT__.drag({x:sx,y:sy},{x:ex,y:ey},{ms:d}); return true; }
-                    return false;
-                }""",
-                {"sx": x1/self.dpr, "sy": y1/self.dpr, "ex": x2/self.dpr, "ey": y2/self.dpr, "d": duration},
-            )
-            if used:
-                return
-        except Exception as e:
-            logger.debug(f"__SIM_INPUT__.drag failed, falling back to mouse: {type(e).__name__}")
-        cx1, cy1 = self._p2c(x1, y1)
-        cx2, cy2 = self._p2c(x2, y2)
-        await self.page.mouse.move(cx1, cy1)
-        await self.page.mouse.down()
-        await asyncio.sleep(0.5)
-        await self.page.mouse.move(cx2, cy2, steps=10)
-        await self.page.mouse.up()
+    async def _drag(
+        self, start: Tuple[float, float], end: Tuple[float, float], duration: int = 400,
+        *, steps: int = 10, hold_before_ms: int = 500, hold_after_ms: int = 0,
+    ) -> None:
+        await self._motion("drag", start, end, duration, steps, hold_before_ms, hold_after_ms)
 
     async def _recent(self) -> None:
         try:

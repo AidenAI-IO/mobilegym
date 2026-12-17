@@ -47,6 +47,7 @@ def test_build_action_returns_mobilegym_actions():
                 "point1": [100.0, 200.0],
                 "point2": [800.0, 900.0],
                 "duration": 300.0,
+                "steps": 5,
             },
         ),
         (
@@ -84,3 +85,23 @@ def test_type_action_includes_optional_point_and_clear():
 def test_key_action_rejects_unsupported_keys():
     with pytest.raises(ValueError, match="unsupported key: volume_up"):
         build_action("key", {"key": "volume_up"})
+
+
+@pytest.mark.parametrize("gesture,hold_key", [("swipe", "holdBeforeMs"), ("drag", "holdMs")])
+async def test_motion_timing_reaches_browser_input(gesture, hold_key):
+    from unittest.mock import AsyncMock
+
+    from bench_env.env.mobile_gym import MobileGymEnv
+
+    env = MobileGymEnv(url="http://localhost", delay_after_action=0, verbose=False)
+    env._page = AsyncMock()
+    env._page.evaluate.return_value = True
+    env._get_observation = AsyncMock()
+    await env.step(build_action(gesture, {
+        "start": {"x": 10, "y": 20}, "end": {"x": 300, "y": 400},
+        "duration_ms": 350, "steps": 6, "hold_before_ms": 80, "hold_after_ms": 160,
+    }))
+
+    _, args = env._page.evaluate.await_args.args
+    assert args["kind"] == gesture
+    assert args["opts"] == {"ms": 350, "steps": 6, hold_key: 80, "holdAfterMs": 160}
