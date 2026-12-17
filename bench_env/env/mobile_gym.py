@@ -48,6 +48,23 @@ def _log_env_info(env: "MobileGymEnv", message: str) -> None:
 def _log_env_debug(env: "MobileGymEnv", message: str) -> None:
     logger.debug(_env_message(env, message))
 
+
+_PAGE_CRASH_MARKERS = (
+    "page crashed",
+    "target crashed",
+    "target closed",
+    "browser closed",
+    "targetclosederror",
+    "target page, context or browser has been closed",
+)
+
+
+def _is_page_crash(exc: BaseException) -> bool:
+    """True when Playwright reports that the page, context or browser is gone."""
+    message = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in message for marker in _PAGE_CRASH_MARKERS)
+
+
 class ActionHandler:
     """
     Base class for action handlers.
@@ -448,6 +465,7 @@ class MobileGymEnv(BaseMobileEnv):
         self._current_task_id: str = ""
         self._browser_logger: Optional[logging.Logger] = None
         self._fresh = False  # True after start(), skip first reset
+        self._recovery_pending = False
 
         # Profiling
         from bench_env.env.stopwatch import StopWatch
@@ -669,11 +687,12 @@ class MobileGymEnv(BaseMobileEnv):
         except Exception as e:
             logger.debug(f"Error during MobileGymEnv.close(): {type(e).__name__}: {e}")
         self._pw = self._browser = self._context = self._page = None
+        self._recovery_pending = False
 
     async def restart(self) -> "MobileGymEnv":
         """Rebuild context + page on the existing browser for a clean slate.
 
-        Only closes page and context (if owned). The browser process stays
+        If disconnected, start a new standalone browser. Otherwise it stays
         alive, keeping the cost to tens of milliseconds instead of 1-2 s.
         For shared-context (pages isolation), the env upgrades to owning
         its own context on the shared browser.
@@ -698,17 +717,22 @@ class MobileGymEnv(BaseMobileEnv):
 
         self._page = self._context = None
 
-        if browser:
+        if browser and browser.is_connected():
             # Reuse existing browser — create fresh context + page
             self._shared_browser = browser
             self._shared_context = None
-            self._owns_browser = False
+            # Keep ownership of a standalone browser so close() still closes it.
             self._owns_context = True
             await self.start()
             _log_env_debug(self, "restart: new context + page on existing browser")
             return self
         else:
-            # No browser to reuse — full standalone start
+            # A pooled browser belongs to the pool. Only a standalone env
+            # has a Playwright driver of its own to retire before relaunch.
+            if self._pw is not None:
+                await self._pw.stop()
+                self._pw = None
+            self._browser = None
             self._shared_browser = None
             self._shared_context = None
             self._owns_browser = True
@@ -779,7 +803,7 @@ class MobileGymEnv(BaseMobileEnv):
         correct simulator URL regardless of where the page drifted during
         an episode. goto() creates a new document (clearing JS heap and
         ES module cache) while keeping the HTTP cache warm — no 502 risk.
-        restart() (new context) is intentionally not used: it discards the
+        Routine retries avoid restart() (new context) because it discards the
         HTTP cache, triggering a cold-context Chromium 502 race on static
         assets when all workers restart simultaneously.
 
@@ -787,12 +811,40 @@ class MobileGymEnv(BaseMobileEnv):
             app_ids: App IDs whose heavy data loaders should be preloaded.
                      None loads every registered loader; [] skips eager loading.
             timeout_ms: Total budget shared by reset, retries, and readiness.
+
+        A crashed page cannot be repaired by navigating it again, so a crash
+        rebuilds the context and page once through restart() and resets the
+        rebuilt page within the original deadline.
         """
         self._step_count = 0
         self._done = False
         self._agent_message = None
         self._agent_answer = None
         deadline = time.monotonic() + max(1, timeout_ms) / 1000
+        if not self._recovery_pending:
+            try:
+                await self._reset_page(app_ids, timeout_ms, deadline)
+                return
+            except Exception as e:
+                if not _is_page_crash(e):
+                    raise
+                logger.warning(
+                    f"{self._log_prefix}[page#{self._page_seq}] reset: page crashed, rebuilding it: "
+                    f"{type(e).__name__}: {e}"
+                )
+
+        # A cancelled restart can leave no page, or a partially initialized one.
+        # Skip navigation on the next reset until a restart has succeeded.
+        self._recovery_pending = True
+        try:
+            await asyncio.wait_for(self.restart(), timeout=deadline - time.monotonic())
+        except (asyncio.TimeoutError, PlaywrightTimeoutError) as exc:
+            raise TimeoutError(f"reset timed out during restart (budget={timeout_ms}ms)") from exc
+        self._recovery_pending = False
+        await self._reset_page(app_ids, timeout_ms, deadline)
+
+    async def _reset_page(self, app_ids: list[str] | None, timeout_ms: int, deadline: float) -> None:
+        """Bring the current page back to the simulator's initial state."""
 
         # First reset after start() — page is already clean, skip reload
         if self._fresh:
@@ -824,6 +876,8 @@ class MobileGymEnv(BaseMobileEnv):
                     )
                 return  # success
             except Exception as e:
+                if _is_page_crash(e):
+                    raise
                 logger.warning(
                     f"{self._log_prefix}[page#{self._page_seq}] reset() attempt {attempt + 1}/{max_retries + 1} failed: "
                     f"{type(e).__name__}: {e}"
@@ -1304,6 +1358,8 @@ class MobileGymEnv(BaseMobileEnv):
                 f"phase=resetState timeout: {type(e).__name__}: {e}"
             ) from e
         except Exception as e:
+            if _is_page_crash(e):
+                raise
             # resetState failure is non-fatal — the reload below will clear state anyway
             logger.warning(
                 f"{self._log_prefix}[page#{self._page_seq}] _reset_sim() "
