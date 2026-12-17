@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, field_validator
 
 from bench_env.env import Action, ActionType
 
@@ -40,6 +40,32 @@ Duration = Annotated[int, Field(ge=1, le=10000), BeforeValidator(whole_milliseco
 
 class Reset(RequestBody):
     app_ids: list[AppId] = Field(default_factory=list, max_length=100)
+
+
+class TextFile(RequestBody):
+    path: str = Field(pattern=r"^/sdcard/", max_length=1024)
+    content: str = Field(max_length=1_000_000)
+    mime_type: str = Field(default="text/plain", min_length=1, max_length=255)
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        if any(part in {"", ".", ".."} for part in value.split("/")[2:]):
+            raise ValueError("Expected a file under /sdcard/")
+        return value
+
+
+class StatePatch(RequestBody):
+    apps: dict[AppId, dict[str, JsonValue]] = Field(default_factory=dict)
+    os: dict[str, JsonValue] = Field(default_factory=dict)
+    files: list[TextFile] = Field(default_factory=list, max_length=100)
+
+    @field_validator("files")
+    @classmethod
+    def unique_files(cls, files: list[TextFile]) -> list[TextFile]:
+        if len({item.path for item in files}) != len(files):
+            raise ValueError("File paths must be unique")
+        return files
 
 
 class SystemKey(RequestBody):

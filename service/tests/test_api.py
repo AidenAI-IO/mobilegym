@@ -164,3 +164,18 @@ async def test_page_failure_still_stops_driver_and_failed_stop_holds_slot():
     env._pw.stop.assert_awaited_once()
     assert len(pool.closing) == 1
     await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_state_patch_validates_all_files_before_writing(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    file = {"path": "/sdcard/Documents/readme.txt", "content": "Hello"}
+    for files in ([file, file], [file, {**file, "path": "/sdcard/../test"}]):
+        result = await c.patch(path + "/state", json={"files": files}, headers=auth)
+        assert result.status_code == 422
+    env.page.evaluate.assert_not_awaited()
+    result = await c.patch(path + "/state", json={"files": [file]}, headers=auth)
+    assert result.status_code == 204
+    assert env.page.evaluate.await_args.args[1]["files"] == [{**file, "mime_type": "text/plain"}]

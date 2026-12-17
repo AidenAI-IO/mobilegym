@@ -1,0 +1,38 @@
+name: mobilegym
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: service/Dockerfile
+      target: web
+    # The API shares this network namespace so Chromium can use a loopback origin.
+    ports:
+      - "127.0.0.1:${MOBILEGYM_PORT:-9090}:9090"
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  api:
+    build:
+      context: ..
+      dockerfile: service/Dockerfile
+      target: api
+    init: true
+    network_mode: service:web
+    shm_size: 1gb
+    stop_grace_period: 45s
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      MOBILEGYM_API_KEY: ${MOBILEGYM_API_KEY:?Set MOBILEGYM_API_KEY}
+      MOBILEGYM_WEB_URL: http://127.0.0.1:4173
+      MOBILEGYM_ACTION_DELAY_SEC: ${MOBILEGYM_ACTION_DELAY_SEC:-0.8}
+      MOBILEGYM_CAPACITY: ${MOBILEGYM_CAPACITY:-2}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

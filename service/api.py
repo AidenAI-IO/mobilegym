@@ -1,6 +1,7 @@
 """Virtual phone endpoints. Run one worker per instance."""
 
 import asyncio
+import math
 import os
 import secrets
 import time
@@ -13,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import MobileGymEnv
-from .models import CreatedSession, Lease, OpenApp, PhoneAction, Reset, SessionInfo, to_action
+from .models import CreatedSession, Lease, OpenApp, PhoneAction, Reset, SessionInfo, StatePatch, to_action
 from .sessions import Session, Sessions
 
 
@@ -107,6 +108,21 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
         except RuntimeError as exc:
             raise HTTPException(503, "State unavailable") from exc
 
+    @app.patch(path + "/state", status_code=204)
+    async def patch_state(phone: Phone, body: StatePatch):
+        # Pass data as an argument to a fixed script. A failed write must be
+        # visible to the caller before it opens the foreground application.
+        await phone.env.page.evaluate(
+            """async ({files, ...patch}) => {
+                if (patch.apps || patch.os) await window.__SIM__.setState(patch);
+                for (const file of files ?? []) {
+                    await window.__SIM_FS__.write(file.path, file.content, {mimeType: file.mime_type});
+                }
+            }""",
+            {key: value for key, value in body.model_dump().items() if value},
+        )
+        return Response(status_code=204)
+
     @app.get(path + "/route")
     async def route(phone: Phone):
         return await phone.env.get_route()
@@ -132,7 +148,11 @@ def from_env() -> FastAPI:
     url = os.getenv("MOBILEGYM_WEB_URL", "http://127.0.0.1:4173")
     capacity = int(os.getenv("MOBILEGYM_CAPACITY", "2"))
 
+    delay = float(os.getenv("MOBILEGYM_ACTION_DELAY_SEC", "0.8"))
+    if not math.isfinite(delay) or delay < 0:
+        raise ValueError("MOBILEGYM_ACTION_DELAY_SEC must be finite and nonnegative")
+
     def new_phone():
-        return MobileGymEnv(url=url, headless=True, verbose=False)
+        return MobileGymEnv(url=url, headless=True, verbose=False, delay_after_action=delay)
 
     return create_app(key=os.getenv("MOBILEGYM_API_KEY", ""), sessions=Sessions(capacity, new_phone))

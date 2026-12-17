@@ -5,7 +5,28 @@ session owns an isolated headless Chromium browser, started on demand. One
 process manages the session registry and limits concurrent phones. Clients
 need only HTTP, a service key for allocation and a token per phone.
 
-## Start locally
+## Start with Docker Compose
+
+Run these commands from the repository root. Keep the key in the client
+environment and use the same shell for shutdown.
+
+```bash
+export MOBILEGYM_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker compose -f service/compose.yaml up -d --build --wait
+curl -fsS http://127.0.0.1:9090/health
+```
+
+Compose starts an internal web preview and a single API worker. Only the API
+is published on host loopback. Set `MOBILEGYM_PORT` to change the host port
+and `MOBILEGYM_CAPACITY` to change the browser limit (default 2). For access
+from another machine, use a private tunnel or a TLS proxy with access controls.
+Set `MOBILEGYM_ACTION_DELAY_SEC` before startup to adjust the settling delay
+(default 0.8 seconds). Use the same delay when comparing environments.
+
+Run the client example below to exercise a browser. Stop both containers with
+`docker compose -f service/compose.yaml down`.
+
+## Start without Docker
 
 Build and start the simulator from the repository root.
 
@@ -63,7 +84,8 @@ try:
 finally:
     requests.delete(phone, headers=headers, timeout=20).raise_for_status()
 PY
-kill "$api_pid"
+# For a manually started Uvicorn process only
+if [ -n "${api_pid:-}" ]; then kill "$api_pid"; fi
 ```
 
 ## Contract
@@ -83,6 +105,7 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | GET /screenshot | Return the current screen as JPEG |
 | POST /actions | Apply one action and return its resulting JPEG in the same response |
 | GET /state | Read structured simulator state |
+| PATCH /state | Seed app data, OS state or text files and return 204 |
 | GET /route | Read the active app and path, or an empty object on the home screen |
 
 Coordinates are normalized to 0–1000 on each axis. Durations are in
@@ -101,6 +124,25 @@ milliseconds. Record client elapsed time separately for transport comparisons.
 - Invalid actions return 422. Browser failures and operation timeouts can
   return 503 and 504. Check the screen before retrying a failed action,
   since dispatch may have succeeded before capture failed.
+
+## Seed a phone
+
+After reset and before opening the foreground app, send a session-authenticated
+`PATCH /state` with any combination of these fields.
+
+```json
+{
+  "apps": {"notes": {"notes": []}},
+  "os": {},
+  "files": [{"path": "/sdcard/Documents/readme.txt", "content": "Hello"}]
+}
+```
+
+File paths must be unique and under `/sdcard/`. Each request can include up to
+100 files of up to one million characters each. The optional `mime_type`
+defaults to `text/plain`. The simulator applies state first and writes files
+in order. If a write fails, reset before trying again because earlier changes
+can persist.
 
 ## Offline tests
 
