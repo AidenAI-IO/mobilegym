@@ -55,6 +55,7 @@ the shared history.
 | ScrollLab app with fixed scroll targets for scroll regression suites | `apps/ScrollLab/` |
 | Queued broadcasts skip receivers that unregistered before delivery, so a torn-down WMR widget cannot restart its render loop | `os/BroadcastBus.ts` |
 | Control center connectivity tiles are module-level components, so clock ticks no longer remount them | `os/components/SystemShade.tsx` |
+| [Virtual phone API](service/README.md) for isolated browser sessions, screen capture and actions | `service/`, `.github/workflows/phone-service.yml` |
 | Run provenance pins every diff formatting option and resolves HEAD once for both the patch and `git_commit` | `bench_env/version.py` |
 
 Fork changes are maintained here and are not proposed upstream. Keep this

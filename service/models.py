@@ -1,0 +1,79 @@
+"""Request and response types for the virtual phone API."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from bench_env.env import Action, ActionType
+
+
+class RequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Lease(RequestBody):
+    ttl_sec: int = Field(default=600, ge=1, le=3600)
+
+
+class SessionInfo(BaseModel):
+    id: str
+    expires_at: datetime
+
+
+class CreatedSession(SessionInfo):
+    token: str
+
+
+AppId = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")]
+Coordinate = Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)]
+Point = Annotated[list[Coordinate], Field(min_length=2, max_length=2)]
+Duration = Annotated[int, Field(ge=1, le=10000)]
+
+
+class Reset(RequestBody):
+    app_ids: list[AppId] = Field(default_factory=list, max_length=100)
+
+
+class SystemKey(RequestBody):
+    type: Literal["HOME", "BACK", "RECENT", "ENTER"]
+
+
+class Tap(RequestBody):
+    type: Literal["CLICK", "DOUBLE_TAP"]
+    point: Point
+
+
+class LongPress(RequestBody):
+    type: Literal["LONG_PRESS"]
+    point: Point
+    duration: Duration = 800
+
+
+class Motion(RequestBody):
+    type: Literal["SWIPE", "DRAG"]
+    point1: Point
+    point2: Point
+    duration: Duration = 400
+
+
+class TextInput(RequestBody):
+    type: Literal["TYPE"]
+    value: str = Field(min_length=1, max_length=4096)
+    point: Point | None = None
+    clear: bool = False
+
+
+class OpenApp(RequestBody):
+    type: Literal["AWAKE"]
+    value: AppId
+
+
+PhoneAction = Annotated[
+    SystemKey | Tap | LongPress | Motion | TextInput | OpenApp,
+    Field(discriminator="type"),
+]
+
+
+def to_action(body: PhoneAction) -> Action:
+    return Action(ActionType(body.type), body.model_dump(exclude={"type"}, exclude_none=True))
