@@ -1,0 +1,51 @@
+# AidenAI-IO MobileGym Fork
+
+This repository is the AidenAI-IO fork of
+[Purewhiter/mobilegym](https://github.com/Purewhiter/mobilegym). It hosts the
+simulator that Aico benchmarks and product demos run against, together with
+the changes Aico needs on top of upstream.
+
+Fork-specific documentation lives in this file so that upstream syncs do not
+conflict with upstream's `README.md`.
+
+## Branches
+
+- `main` is upstream `main` plus the fork changes listed below. Deployments
+  and the Aico benchmark use it.
+- Feature and fix branches start from `main` and merge back through pull
+  requests.
+
+## Syncing upstream
+
+Sync at least once a month, and before every service release.
+
+```bash
+git remote add upstream https://github.com/Purewhiter/mobilegym.git  # once
+git fetch upstream main
+git checkout -b chore/sync-upstream-<yyyy-mm> origin/main
+git merge --no-ff upstream/main
+```
+
+Validate the merge before opening the pull request:
+
+```bash
+npm ci --include=optional
+npm run build
+npx vitest run
+pip install -r bench_env/requirements.txt requests pytest-asyncio flaky
+pytest bench_env/tests -m "not live" -c bench_env/tests/pytest.ini --rootdir .
+```
+
+Merge the pull request with a merge commit, not a squash, so later syncs keep
+the shared history.
+
+## Fork changes
+
+| Change | Files | Upstream candidate |
+| --- | --- | --- |
+| Reset shares one deadline across `resetState`, navigation, readiness and app data loading; an explicit empty `app_ids` list skips eager loading; timeouts report the phase that stalled | `bench_env/env/mobile_gym.py`, `os/data/selectAppDataLoaders.ts`, `os/OSContext.tsx` | Yes |
+| Android fling inertia for swipe release | `os/androidFling.ts`, `os/simInput.ts` | Yes |
+| ScrollLab app with fixed scroll targets for scroll regression suites | `apps/ScrollLab/` | Optional; it exists for Aico's scroll benchmarks |
+
+Keep this table current: add a row when a fork change lands, and remove it
+once upstream ships an equivalent change.
