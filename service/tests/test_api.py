@@ -1,0 +1,166 @@
+"""HTTP contract tests. No network, browser or provider credentials required."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from bench_env.env import ActionType, MobileGymEnv
+from service.api import create_app
+from service.sessions import Session, Sessions
+
+
+def headers(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def allocate(client, ttl=60):
+    response = await client.post("/v1/sessions", json={"ttl_sec": ttl}, headers=headers("service"))
+    assert response.status_code == 201
+    data = response.json()
+    return f"/v1/sessions/{data['id']}", headers(data["token"])
+
+
+@pytest_asyncio.fixture
+async def api():
+    pool = Sessions(2, AsyncMock)
+    app = create_app(key="service", sessions=pool)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            yield c, pool
+
+
+@pytest.mark.asyncio
+async def test_owner_and_action_isolation(api):
+    c, pool = api
+    assert (await c.post("/v1/sessions", json={})).status_code == 401
+    assert (await c.post("/v1/sessions", json={}, headers=headers("wrong"))).status_code == 403
+    a, ha = await allocate(c)
+    b, hb = await allocate(c)
+    one, two = [s.env for s in pool.active.values()]
+    assert (await c.get(a, headers=hb)).status_code == 404
+    assert (await c.delete(a, headers=headers("service"))).status_code == 404
+    assert "token" not in (await c.get(a, headers=ha)).json()
+    for body in ({"type": "CLICK", "point": [1001, 2]}, {"type": "ABORT"}, {"type": "HOME", "extra": 1}):
+        assert (await c.post(a + "/actions", headers=ha, json=body)).status_code == 422
+    one.step.assert_not_awaited()
+    one.step.return_value = SimpleNamespace(observation=SimpleNamespace(screenshot_bytes=b"frame"))
+    r = await c.post(a + "/actions", headers=ha, json={"type": "CLICK", "point": [12, 34]})
+    assert r.content == b"frame" and r.headers["content-type"] == "image/jpeg"
+    assert "mobilegym;dur=" in r.headers["server-timing"]
+    action = one.step.await_args.args[0]
+    assert action.action_type == ActionType.CLICK and action.data == {"point": [12, 34]}
+    two.step.assert_not_awaited()
+    assert (await c.post(b + "/reset", headers=hb, json={"app_ids": ["clock"]})).status_code == 204
+    two.reset.assert_awaited_with(app_ids=["clock"])
+    assert (await c.delete(a, headers=ha)).status_code == 204
+    one.close.assert_awaited_once()
+    assert (await c.get(a, headers=ha)).status_code == 404
+    assert (await c.get(b, headers=hb)).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow", [False, True])
+async def test_opening_and_closing_count_against_capacity(api, monkeypatch, slow):
+    c, pool = api
+    pool.capacity = 1
+    env = AsyncMock()
+    pool.factory = lambda: env
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause():
+        entered.set()
+        await resume.wait()
+
+    env.start.side_effect = pause
+    creating = asyncio.create_task(allocate(c))
+    await asyncio.wait_for(entered.wait(), 2)
+    full = await c.post("/v1/sessions", json={}, headers=headers("service"))
+    assert full.status_code == 429 and full.headers["retry-after"] == "1"
+    resume.set()
+    path, h = await creating
+    entered.clear()
+    resume.clear()
+    if slow:
+        monkeypatch.setattr("service.sessions.CLOSE_WAIT_SEC", 0.02)
+    env.close.side_effect = pause
+    closing = asyncio.create_task(c.delete(path, headers=h))
+    await asyncio.wait_for(entered.wait(), 2)
+    if slow:
+        assert (await asyncio.wait_for(closing, 1)).status_code == 202
+        assert pool.closing
+    assert (await c.get(path, headers=h)).status_code == 404
+    assert (await c.post("/v1/sessions", json={}, headers=headers("service"))).status_code == 429
+    resume.set()
+    if not slow:
+        assert (await closing).status_code == 204
+    await asyncio.wait_for(asyncio.gather(*pool.closing), 1)
+    await allocate(c)
+
+
+@pytest.mark.asyncio
+async def test_expiration_and_busy_guard(api):
+    c, pool = api
+    path, h = await allocate(c)
+    session = next(iter(pool.active.values()))
+    first = session.deadline
+    assert (await c.post(path + "/renew", headers=h, json={"ttl_sec": 120})).status_code == 200
+    assert session.deadline > first
+    async with pool.use(session.id, session.token):
+        assert (await c.delete(path, headers=h)).status_code == 409
+        session.deadline = 0
+        assert (await c.post(path + "/renew", headers=h, json={})).status_code == 404
+        session.env.close.assert_not_awaited()
+    async with asyncio.timeout(3):
+        while session.id in pool.active or pool.closing:
+            await asyncio.sleep(0.01)
+    session.env.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_start_releases_capacity(api):
+    c, pool = api
+    pool.capacity = 1
+    env = AsyncMock()
+    env.start.side_effect = TimeoutError()
+    pool.factory = lambda: env
+    response = await c.post("/v1/sessions", headers=headers("service"), json={})
+    assert response.status_code == 504
+    env.close.assert_awaited_once()
+    pool.factory = AsyncMock
+    await allocate(c)
+
+
+@pytest.mark.asyncio
+async def test_motion_accepts_whole_json_numbers_without_truncation(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    env.step.return_value = SimpleNamespace(observation=SimpleNamespace(screenshot_bytes=b"frame"))
+    action = {"type": "SWIPE", "point1": [500, 750], "point2": [500, 250]}
+    for duration in (True, "450", 450.5, 0, 10001):
+        response = await c.post(path + "/actions", headers=auth, json={**action, "duration": duration})
+        assert response.status_code == 422
+    response = await c.post(path + "/actions", headers=auth, json={**action, "duration": 450.0})
+    assert response.status_code == 200
+    env.step.assert_awaited_once()
+    assert env.step.await_args.args[0].data["duration"] == 450
+
+
+@pytest.mark.asyncio
+async def test_page_failure_still_stops_driver_and_failed_stop_holds_slot():
+    env = MobileGymEnv(url="http://localhost")
+    env._page, env._context, env._browser, env._pw = (AsyncMock() for _ in range(4))
+    env._page.close.side_effect = RuntimeError("page closed")
+    env._pw.stop.side_effect = RuntimeError("driver failed to stop")
+    pool = Sessions(1, lambda: env)
+    with pytest.raises(RuntimeError, match="driver failed"):
+        await pool.close(Session(env))
+    env._context.close.assert_awaited_once()
+    env._browser.close.assert_awaited_once()
+    env._pw.stop.assert_awaited_once()
+    assert len(pool.closing) == 1
+    await pool.shutdown()

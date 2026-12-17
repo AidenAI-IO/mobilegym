@@ -463,6 +463,9 @@ class MobileGymEnv(BaseMobileEnv):
         "Calculator": "calculator",
         # calculator2 - 计算器2
         "计算器2": "calculator2",
+        # scroll_lab - 列表实验室
+        "列表实验室": "scroll_lab",
+        "Scroll Lab": "scroll_lab",
         # clock - 时钟
         "时钟": "clock",
         "Clock": "clock",
@@ -932,13 +935,14 @@ class MobileGymEnv(BaseMobileEnv):
             steps.append(("context", self._context.close))
         if self._owns_browser and self._browser:
             steps.append(("browser", self._browser.close))
-        if self._pw:
-            steps.append(("playwright", self._pw.stop))
         for name, close in steps:
             try:
                 await close()
             except Exception as e:
                 logger.debug(f"Error closing {name} in MobileGymEnv.close(): {type(e).__name__}: {e}")
+        if self._pw is not None:
+            # Let the session manager know if the owning driver cannot stop.
+            await self._pw.stop()
         self._pw = self._browser = self._context = self._page = None
         self._close_browser_log_handler()
         self._recovery_pending = False
