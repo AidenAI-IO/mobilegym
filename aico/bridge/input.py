@@ -140,7 +140,5 @@ class SimulatorInput:
             raise
 
     async def release(self) -> None:
-        try:
-            await self.page.evaluate(_CONTACT, {"operation": "cancel", "point": None})
-        finally:
-            self.contact_active = False
+        await self.page.evaluate(_CONTACT, {"operation": "cancel", "point": None})
+        self.contact_active = False

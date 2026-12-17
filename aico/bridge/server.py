@@ -14,7 +14,7 @@ from typing import Any
 
 from aico.protocol.mnk_provider import execute_mnk_request
 from aico.protocol.screenshot_encoding import screenshot_quality
-from aico.protocol.setup_token_registry import SetupTokenRegistry, setup_token_from_payload
+from aico.protocol.setup_token_registry import setup_token_from_payload
 
 from .actions import action_to_dict, build_action
 from .aico_app import (
@@ -27,6 +27,7 @@ from .aico_app import (
 from .episode import (
     BridgeEpisodeState,
     BridgeTaskRouter,
+    Episode,
     MissingBenchmarkTaskIDError,
     NoBridgeEnvAvailableError,
     StaleEpisodeError,
@@ -152,7 +153,6 @@ class BridgeServer:
         self._thread: threading.Thread | None = None
         self.base_url = ""
         self.tools_api = ToolsAPIHandler(self.router, request_timeout_sec)
-        self.setup_tokens = SetupTokenRegistry()
         self.default_aico_app = default_aico_app
 
     def start(self) -> str:
@@ -198,32 +198,39 @@ class BridgeServer:
             self.request_timeout_sec if timeout is None else timeout,
         )
 
-    def aico_app_state(self, task_id: str) -> BridgeEpisodeState | None:
-        """Return the task's env state when its setup configured the Aico App."""
+    def aico_app_session(self, task_id: str) -> tuple[BridgeEpisodeState, AicoAppSession] | None:
         try:
-            state = self.router.existing_state_for_task_id(task_id)
-        except MissingBenchmarkTaskIDError:
+            state, episode = self.router.lookup(task_id)
+            session = state.aico_app
+            state.require_active(episode)
+        except (MissingBenchmarkTaskIDError, StaleEpisodeError):
             return None
-        if state is None or state.aico_app is None:
-            return None
-        return state
+        return (state, session) if session else None
 
-    def run_aico_app_command(self, task_id: str, command: Any) -> dict[str, Any]:
-        state = self.aico_app_state(task_id)
-        if state is None or state.aico_app is None:
+    def run_aico_app_command(
+        self, target: tuple[BridgeEpisodeState, AicoAppSession] | None, command: Any,
+    ) -> dict[str, Any]:
+        if target is None:
             command_id = str(command.get("id") or "") if isinstance(command, dict) else ""
             return error_response(command_id, "bridge_not_connected", "Aico App is not configured for this task")
+        state, session = target
+
+        async def evaluate(env: Any, operation: dict[str, Any]) -> dict[str, Any]:
+            if state.aico_app is not session:
+                raise StaleEpisodeError("stale Aico App session")
+            return await evaluate_operation(env, operation)
+
         # Answer before the Agent's own read deadline so it sees this result.
         timeout = max(1.0, command_timeout_sec(command) - 0.5) if isinstance(command, dict) else 1.0
 
         def run(operation: dict[str, Any]) -> dict[str, Any]:
             return self.submit_to_state(
                 state,
-                state.run_env(lambda env: evaluate_operation(env, operation)),
+                state.run_env(lambda env: evaluate(env, operation)),
                 timeout=timeout,
             )
 
-        return state.aico_app.execute(command, run)
+        return session.execute(command, run)
 
 
 def _handler_for(bridge: BridgeServer):
@@ -322,13 +329,17 @@ def _handler_for(bridge: BridgeServer):
             return
 
         def _handle_episode_start(self, payload: dict[str, Any]) -> None:
-            state = self._request_state()
-            result = bridge.submit_to_state(state, state.start_episode(str(payload.get("episode_id", ""))))
+            episode_id = str(payload.get("episode_id") or "").strip()
+            if not episode_id:
+                raise ValueError("episode_id is required")
+            route = bridge.router.reserve(benchmark_task_id_from_headers(self.headers))
+            state = route.state
+            result = bridge.submit_to_state(state, state.start_episode(episode_id, route=route))
             self._send_json(200, bridge_ok(result))
 
         def _handle_episode_end(self, payload: dict[str, Any]) -> None:
-            state = self._request_state()
-            result = bridge.submit_to_state(state, state.end_episode(str(payload.get("episode_id", ""))))
+            state, episode = self._request_episode(payload)
+            result = bridge.submit_to_state(state, state.end_episode(episode))
             self._send_json(200, bridge_ok(result))
 
         def _handle_setup(self, payload: dict[str, Any]) -> None:
@@ -343,97 +354,97 @@ def _handler_for(bridge: BridgeServer):
             aico_app = parse_aico_app_config(aico_app_payload)
             initial_state = parse_initial_state(payload.get("initial_state"))
 
-            def setup() -> dict[str, Any]:
-                state = bridge.router.state_for_task_id(task_id)
-                state.aico_app = None
-                result = bridge.submit_to_state(
-                    state,
-                    state.reset_episode(episode_id, app_ids=app_ids),
-                )
+            route = bridge.router.reserve(task_id)
+            state = route.state
+
+            async def configure(env: Any) -> AicoAppSession | None:
                 if initial_state is not None:
-                    # Seed before the foreground app opens so it renders the data.
-                    bridge.submit_to_state(
-                        state,
-                        state.run_env(lambda env: _apply_initial_state(env, initial_state)),
-                    )
+                    await _apply_initial_state(env, initial_state)
                 if foreground_app_id:
-                    bridge.submit_to_state(
-                        state,
-                        state.run_env(lambda env: _foreground_app(env, foreground_app_id)),
-                    )
-                if aico_app is not None:
-                    state.aico_app = AicoAppSession(aico_app)
-                return result
+                    await _foreground_app(env, foreground_app_id)
+                return AicoAppSession(aico_app) if aico_app is not None else None
+
+            async def setup() -> tuple[Episode, dict[str, Any]]:
+                result = await state.reset_episode(
+                    episode_id, app_ids=app_ids, route=route, configure=configure,
+                )
+                # Capture on the owner loop before any other reset can run.
+                assert state.active_episode is not None
+                return state.active_episode, result
 
             if setup_token:
-                result = bridge.setup_tokens.run(
+                episode, result = route.setup_tokens.run(
                     (
-                        task_id,
                         setup_token,
                         tuple(app_ids),
                         foreground_app_id,
                         json.dumps(aico_app_payload, sort_keys=True),
                         json.dumps(initial_state, sort_keys=True),
                     ),
-                    setup,
+                    lambda: bridge.submit_to_state(state, setup()),
                 )
             else:
-                result = setup()
+                episode, result = bridge.submit_to_state(state, setup())
+            state.require_active(episode)
             self._send_json(200, bridge_ok(result))
 
         def _handle_release(self) -> None:
             task_id = benchmark_task_id_from_headers(self.headers)
-            state = bridge.router.existing_state_for_task_id(task_id)
-            if state is not None:
-                state.aico_app = None
-            if state is not None and state.active_episode_id:
+            route = bridge.router.existing_route(task_id)
+            released = False
+            if route is not None:
                 try:
-                    bridge.submit_to_state(
-                        state,
-                        state.end_episode(state.active_episode_id),
+                    released = bridge.submit_to_state(
+                        route.state,
+                        bridge.router.release(route),
                         timeout=min(bridge.request_timeout_sec, RELEASE_EPISODE_TIMEOUT_SEC),
                     )
+                except (TimeoutError, StaleEpisodeError):
+                    raise
                 except Exception as exc:
-                    logger.warning("Could not end MobileGym episode during release for task %s: %s", task_id, exc)
-            released = bridge.router.release_task_id(task_id)
-            bridge.setup_tokens.clear_completed_for_task(task_id)
+                    self._send_error(503, "release_failed", f"retry episode cleanup: {exc}")
+                    return
             self._send_json(200, bridge_ok({"released": released}))
 
         def _handle_state(self, payload: dict[str, Any]) -> None:
-            state = self._request_state()
-            result = bridge.submit_to_state(state, state.run_env(lambda env: env.get_state(**payload)))
-            session = state.aico_app
-            if session is not None and isinstance(result, dict):
-                result = {**result, "aico_app": session.snapshot()}
+            state, episode = self._request_episode()
+
+            async def get_state(env: Any) -> Any:
+                result = await _maybe_await(env.get_state(**payload))
+                session = state.aico_app
+                if session is not None and isinstance(result, dict):
+                    return {**result, "aico_app": session.snapshot()}
+                return result
+
+            result = bridge.submit_to_state(state, state.run_env(get_state, episode=episode))
             self._send_json(200, bridge_ok(result))
 
         def _handle_route(self) -> None:
-            state = self._request_state()
-            result = bridge.submit_to_state(state, state.run_env(lambda env: env.get_route()))
+            state, episode = self._request_episode()
+
+            result = bridge.submit_to_state(state, state.run_env(lambda env: env.get_route(), episode=episode))
             self._send_json(200, bridge_ok(result))
 
         def _handle_screenshot(self, payload: dict[str, Any]) -> None:
-            state = self._request_state()
-            episode_id = str(payload.get("episode_id", ""))
-            state.require_active(episode_id)
+            state, episode = self._request_episode(payload)
 
             async def get_screenshot(env: Any) -> dict[str, Any]:
-                state.require_active(str(payload.get("episode_id", "")))
                 observation = await _maybe_await(env.get_observation())
                 return _encode_observation_screenshot(observation)
 
-            result = bridge.submit_to_state(state, state.run_env(get_screenshot))
+            result = bridge.submit_to_state(state, state.run_env(get_screenshot, episode=episode))
             self._send_json(200, result)
 
         def _handle_provider_screenshot(self, payload: dict[str, Any]) -> None:
-            state = self._request_screen_state()
-            if state is None:
-                raise NoBridgeEnvAvailableError("no MobileGym env is available")
+            task_id = self._screen_task_id()
+            state, episode = bridge.router.screen_target(task_id)
 
             requested_format = str(payload.get("format") or "jpeg")
             quality = screenshot_quality(payload) or 80
 
             async def get_frame(env: Any) -> dict[str, Any]:
+                if bridge.router.screen_target(task_id) != (state, episode):
+                    raise StaleEpisodeError("screen target changed")
                 page = getattr(env, "page", None)
                 if requested_format.strip().lower() in {"jpeg", "jpg"} and callable(getattr(page, "screenshot", None)):
                     # The environment's observation API already encodes a quality-80 JPEG.
@@ -468,28 +479,26 @@ def _handler_for(bridge: BridgeServer):
             self._send_json(200, bridge_ok(result))
 
         def _handle_provider_mnk(self, payload: dict[str, Any]) -> None:
-            state = self._request_state()
-            if not state.active_episode_id:
+            try:
+                state, episode = self._request_episode()
+            except StaleEpisodeError:
                 self._send_json(409, {"error": "no active episode; call /api/setup first"})
                 return
             status, response = execute_mnk_request(
                 payload,
                 lambda tool_name, tool_input: bridge.tools_api._submit_tool_call(
-                    state, tool_name, tool_input
+                    state, tool_name, tool_input, episode
                 ),
             )
             self._send_json(status, response)
 
         def _handle_action(self, name: str, payload: dict[str, Any]) -> None:
-            state = self._request_state()
-            episode_id = str(payload.get("episode_id", ""))
-            state.require_active(episode_id)
+            state, episode = self._request_episode(payload)
             tool_input = {key: value for key, value in payload.items() if key != "episode_id"}
             action = build_action(name, tool_input)
             action_payload = action_to_dict(action)
 
             async def step_env(env: Any) -> dict[str, Any]:
-                state.require_active(episode_id)
                 started = time.monotonic()
                 step_result = await _maybe_await(env.step(action))
                 duration_ms = int((time.monotonic() - started) * 1000)
@@ -503,7 +512,7 @@ def _handler_for(bridge: BridgeServer):
                     mobilegym_action=action_payload,
                     duration_ms=duration_ms,
                     error=None,
-                    episode_id=episode_id,
+                    episode_id=episode,
                     screenshot=screenshot,
                 )
                 return {
@@ -513,12 +522,12 @@ def _handler_for(bridge: BridgeServer):
                     "screenshot": screenshot,
                 }
 
-            result = bridge.submit_to_state(state, state.run_env(step_env))
+            result = bridge.submit_to_state(state, state.run_env(step_env, episode=episode))
             self._send_json(200, result)
 
         def _aico_app_session(self) -> AicoAppSession | None:
-            state = bridge.aico_app_state(benchmark_task_id_from_headers(self.headers))
-            return state.aico_app if state is not None else None
+            target = bridge.aico_app_session(benchmark_task_id_from_headers(self.headers))
+            return target[1] if target else None
 
         def _handle_phone_bridge_relay(self, query: str) -> None:
             params = urllib.parse.parse_qs(query)
@@ -551,7 +560,7 @@ def _handler_for(bridge: BridgeServer):
                     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                         response = error_response("", "invalid_arguments", f"decode relayed command: {exc}")
                     else:
-                        response = bridge.run_aico_app_command(task_id, command)
+                        response = bridge.run_aico_app_command(bridge.aico_app_session(task_id), command)
                     socket_.send(opcode, json.dumps(response, ensure_ascii=False).encode("utf-8"))
             except (WebSocketClosed, WebSocketProtocolError, OSError) as exc:
                 logger.debug("Phone Bridge relay connection ended for task %s: %s", task_id, exc)
@@ -561,17 +570,17 @@ def _handler_for(bridge: BridgeServer):
             if not isinstance(command, dict) or not str(command.get("id") or "").strip():
                 raise ValueError("command with a non-empty id is required")
             command_id = str(command["id"]).strip()
-            session = self._aico_app_session()
-            if session is None:
+            target = bridge.aico_app_session(benchmark_task_id_from_headers(self.headers))
+            if target is None:
                 self._send_json(409, {"error": "Aico App is not configured for this task"})
                 return
-            if session.has_result(command_id):
+            if target[1].has_result(command_id):
                 self._send_json(409, {"error": "command already exists"})
                 return
             queued_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             # The simulated app runs the command immediately; the Agent then
             # finds the completed result on its first poll.
-            bridge.run_aico_app_command(benchmark_task_id_from_headers(self.headers), command)
+            bridge.run_aico_app_command(target, command)
             self._send_json(202, {"command_id": command_id, "status": "queued", "queued_at": queued_at})
 
         def _handle_phone_bridge_result(self, command_id: str) -> None:
@@ -582,18 +591,19 @@ def _handler_for(bridge: BridgeServer):
                 return
             self._send_json(200, {"command_id": command_id, "status": "completed", "result": result})
 
-        def _request_state(self) -> BridgeEpisodeState:
-            return bridge.router.state_for_headers(self.headers)
+        def _request_episode(self, payload: dict[str, Any] | None = None) -> tuple[BridgeEpisodeState, Episode]:
+            state, episode = bridge.router.lookup(benchmark_task_id_from_headers(self.headers))
+            if payload is not None and episode.id != str(payload.get("episode_id", "")):
+                raise StaleEpisodeError("stale episode_id")
+            return state, episode
 
-        def _request_screen_state(self) -> BridgeEpisodeState | None:
+        def _screen_task_id(self) -> str:
             task_id = benchmark_task_id_from_headers(self.headers)
             if not task_id:
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 values = query.get("benchmark-task-id") or query.get("task_id") or []
                 task_id = str(values[0]).strip() if values else ""
-            if task_id:
-                return bridge.router.existing_state_for_task_id(task_id)
-            return bridge.router.state_for_task_id(task_id)
+            return task_id
 
         def _read_json(self) -> dict[str, Any] | None:
             try:

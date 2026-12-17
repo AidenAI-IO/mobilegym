@@ -100,8 +100,21 @@ curl -X POST http://localhost:8888/api/release \
   -d '{}'
 ```
 
-`/api/setup` claims an env route and resets it. `/api/release` frees that route
-for later tasks.
+Only `/api/setup` and `/episode/start` reserve an environment. A new setup
+invalidates the previous episode before reset. The new episode becomes active
+after reset, initial state, foreground app and Phone Bridge setup all succeed.
+On failure, retry setup or release the reservation. Requests for an inactive or
+replaced episode return HTTP 409, even when two episodes share the same ID.
+A standalone bridge also allows a screenshot before its first reservation.
+
+Use an optional `setup_token` to deduplicate concurrent or repeated setup with
+the same configuration. A retry of a superseded setup returns HTTP 409 without
+resetting the current episode. Use a new token for each new logical session.
+
+`/api/release` waits for cleanup before freeing the environment and discarding
+its setup tokens. If cleanup fails (HTTP 503) or times out (HTTP 504), retry
+release with the same task ID. Another task cannot claim the environment until
+cleanup succeeds.
 
 `app_ids` is optional. Missing or empty `app_ids` skips eager app data loading;
 non-empty lists preload only the named apps. The app launch path still loads an

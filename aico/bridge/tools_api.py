@@ -20,7 +20,8 @@ from .episode import (
     BridgeEpisodeState,
     BridgeTaskRouter,
     MissingBenchmarkTaskIDError,
-    NoBridgeEnvAvailableError,
+    Episode,
+    benchmark_task_id_from_headers,
     StaleEpisodeError,
 )
 from .protocol import encode_screenshot
@@ -311,7 +312,7 @@ class ToolsAPIHandler:
 
         # Check active episode
         try:
-            state = self.router.state_for_headers(handler.headers)
+            state, episode = self.router.lookup(benchmark_task_id_from_headers(handler.headers))
         except MissingBenchmarkTaskIDError as exc:
             self._send_json(
                 handler,
@@ -319,15 +320,7 @@ class ToolsAPIHandler:
                 {"error": "missing_benchmark_task_id", "output": str(exc), "is_error": True},
             )
             return
-        except NoBridgeEnvAvailableError as exc:
-            self._send_json(
-                handler,
-                429,
-                {"error": "no_bridge_env_available", "output": str(exc), "is_error": True},
-            )
-            return
-        session, ok = self._get_active_session(state, tool_input)
-        if not ok:
+        except StaleEpisodeError:
             self._send_json(
                 handler,
                 409,
@@ -338,7 +331,7 @@ class ToolsAPIHandler:
         # Execute tool
         started_at = time.time()
         try:
-            result = self._submit_tool_call(state, tool_name, tool_input)
+            result = self._submit_tool_call(state, tool_name, tool_input, episode)
             duration_ms = int((time.time() - started_at) * 1000)
 
             response = {
@@ -415,34 +408,28 @@ class ToolsAPIHandler:
 
         return ""
 
-    def _get_active_session(self, state: BridgeEpisodeState, tool_input: dict[str, Any]) -> tuple[dict[str, str], bool]:
-        """Get active episode session."""
-        episode_id = state.active_episode_id
-        if not episode_id:
-            return {}, False
-        return {"episode_id": episode_id}, True
-
-    def _submit_tool_call(self, state: BridgeEpisodeState, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+    def _submit_tool_call(
+        self, state: BridgeEpisodeState, tool_name: str, tool_input: dict[str, Any], episode: Episode,
+    ) -> dict[str, Any]:
         """Submit tool call to MobileGym environment."""
         unknown = _unknown_tool_fields(tool_name, tool_input)
         if unknown:
             return {"output": f"error: unknown fields: {unknown!r}", "is_error": True}
-        episode_id = state.active_episode_id
 
         if tool_name == "touch_gesture":
-            return self._call_touch_gesture(state, tool_input, episode_id)
+            return self._call_touch_gesture(state, tool_input, episode)
         elif tool_name == "keyboard_text":
-            return self._call_keyboard_text(state, tool_input, episode_id)
+            return self._call_keyboard_text(state, tool_input, episode)
         elif tool_name == "keyboard_tap":
-            return self._call_keyboard_tap(state, tool_input, episode_id)
+            return self._call_keyboard_tap(state, tool_input, episode)
         elif tool_name == "enter_text":
-            return self._call_enter_text(state, tool_input, episode_id)
+            return self._call_enter_text(state, tool_input, episode)
         elif tool_name == "mouse_move":
-            return self._call_mouse_move(state, tool_input, episode_id)
+            return self._call_mouse_move(state, tool_input, episode)
         elif tool_name == "mouse_scroll":
-            return self._call_mouse_scroll(state, tool_input, episode_id)
+            return self._call_mouse_scroll(state, tool_input, episode)
         elif tool_name == "quick_action":
-            return self._call_quick_action(state, tool_input, episode_id)
+            return self._call_quick_action(state, tool_input, episode)
         else:
             return {"output": f"unknown tool: {tool_name}", "is_error": True, "error": "unknown_tool"}
 
@@ -450,7 +437,7 @@ class ToolsAPIHandler:
         self,
         state: BridgeEpisodeState,
         tool_input: dict[str, Any],
-        episode_id: str,
+        episode: Episode,
         *,
         log_tool_name: str = "touch_gesture",
         log_tool_input: dict[str, Any] | None = None,
@@ -467,7 +454,7 @@ class ToolsAPIHandler:
         try:
             if gesture_type in {"drag_start", "drag_release"}:
                 point = _normalized_point_arg(tool_input)
-                return self._execute_input(state, episode_id, "touch_gesture", tool_input,
+                return self._execute_input(state, episode, "touch_gesture", tool_input,
                     lambda: state.input.contact(gesture_type, point))
             if gesture_type == "tap":
                 point = _normalized_point_arg(tool_input)
@@ -523,30 +510,30 @@ class ToolsAPIHandler:
         return self._execute_action(
             state,
             action,
-            episode_id,
+            episode,
             tool_name=log_tool_name,
             tool_input=tool_input if log_tool_input is None else log_tool_input,
         )
 
-    def _call_mouse_move(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode_id: str) -> dict[str, Any]:
+    def _call_mouse_move(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Move an active drag contact; otherwise retain the legacy hover no-op."""
         try:
             _normalized_point_arg(tool_input)
         except (TypeError, ValueError) as exc:
             return {"output": f"error: {exc}", "is_error": True}
         if state.input.contact_active:
-            return self._execute_input(state, episode_id, "mouse_move", tool_input,
+            return self._execute_input(state, episode, "mouse_move", tool_input,
                 lambda: state.input.contact("move", _normalized_point_arg(tool_input)))
-        return self._call_noop_with_screenshot(state, episode_id)
+        return self._call_noop_with_screenshot(state, episode)
 
-    def _call_mouse_scroll(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode_id: str) -> dict[str, Any]:
+    def _call_mouse_scroll(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Execute mouse_scroll as an approximate vertical swipe."""
         try:
             delta = int(tool_input.get("delta", 0))
         except (TypeError, ValueError) as exc:
             return {"output": f"error: invalid delta: {exc}", "is_error": True}
         if delta == 0:
-            return self._call_noop_with_screenshot(state, episode_id)
+            return self._call_noop_with_screenshot(state, episode)
         magnitude = abs(delta)
         if magnitude > MAX_MOUSE_SCROLL_DELTA:
             return {"output": f"error: delta must be in range [-{MAX_MOUSE_SCROLL_DELTA}, {MAX_MOUSE_SCROLL_DELTA}]", "is_error": True}
@@ -556,12 +543,12 @@ class ToolsAPIHandler:
         return self._call_touch_gesture(
             state,
             {"type": "swipe", "start": {"x": 500, "y": start_y}, "end": {"x": 500, "y": end_y}, "duration_ms": duration_ms},
-            episode_id,
+            episode,
             log_tool_name="mouse_scroll",
             log_tool_input=tool_input,
         )
 
-    def _call_quick_action(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode_id: str) -> dict[str, Any]:
+    def _call_quick_action(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Execute a small MobileGym-compatible quick_action subset."""
         platform = "android"
         action = _quick_action_id(tool_input)
@@ -576,7 +563,7 @@ class ToolsAPIHandler:
             return self._call_touch_gesture(
                 state,
                 {"type": "swipe", "start": {"x": 1, "y": 500}, "end": {"x": 750, "y": 500}, "duration_ms": 700},
-                episode_id,
+                episode,
                 log_tool_name="quick_action",
                 log_tool_input=tool_input,
             )
@@ -584,18 +571,18 @@ class ToolsAPIHandler:
             return self._call_touch_gesture(
                 state,
                 {"type": "swipe", "start": {"x": 500, "y": 999}, "end": {"x": 500, "y": 180}, "duration_ms": 700},
-                episode_id,
+                episode,
                 log_tool_name="quick_action",
                 log_tool_input=tool_input,
             )
         if action == "app_switch":
             action = _mobilegym_app_switch_action()
-            return self._execute_action(state, action, episode_id, tool_name="quick_action", tool_input=tool_input)
+            return self._execute_action(state, action, episode, tool_name="quick_action", tool_input=tool_input)
         if action == "spotlight_search":
             return self._call_touch_gesture(
                 state,
                 {"type": "swipe", "start": {"x": 500, "y": 250}, "end": {"x": 500, "y": 750}, "duration_ms": 300},
-                episode_id,
+                episode,
                 log_tool_name="quick_action",
                 log_tool_input=tool_input,
             )
@@ -603,7 +590,7 @@ class ToolsAPIHandler:
             return self._call_touch_gesture(
                 state,
                 {"type": "swipe", "start": {"x": 500, "y": 250}, "end": {"x": 500, "y": 750}, "duration_ms": 300},
-                episode_id,
+                episode,
                 log_tool_name="quick_action",
                 log_tool_input=tool_input,
             )
@@ -612,16 +599,16 @@ class ToolsAPIHandler:
                 "swipe",
                 {"start_x": 850, "start_y": 0, "end_x": 850, "end_y": 700, "duration_ms": 500},
             )
-            return self._execute_action(state, action, episode_id, tool_name="quick_action", tool_input=tool_input)
+            return self._execute_action(state, action, episode, tool_name="quick_action", tool_input=tool_input)
         if action == "dismiss_panel":
-            return self._execute_input(state, episode_id, "quick_action", tool_input,
+            return self._execute_input(state, episode, "quick_action", tool_input,
                 lambda: state.input.dismiss_panel())
         if action == "send":
             action = build_action("key", {"key": "enter"})
-            return self._execute_action(state, action, episode_id, tool_name="quick_action", tool_input=tool_input)
+            return self._execute_action(state, action, episode, tool_name="quick_action", tool_input=tool_input)
         if action == "quit_app":
             action = build_action("home", {})
-            return self._execute_action(state, action, episode_id, tool_name="quick_action", tool_input=tool_input)
+            return self._execute_action(state, action, episode, tool_name="quick_action", tool_input=tool_input)
         if action in MOBILEGYM_RESERVED_QUICK_ACTIONS:
             return _mobilegym_reserved_quick_action(
                 action,
@@ -635,7 +622,7 @@ class ToolsAPIHandler:
         self,
         state: BridgeEpisodeState,
         tool_input: dict[str, Any],
-        episode_id: str,
+        episode: Episode,
     ) -> dict[str, Any]:
         """Execute enter_text through MobileGym's TYPE action."""
         # Accept Agent proxy text-entry hints for API compatibility, but do
@@ -673,14 +660,14 @@ class ToolsAPIHandler:
         except (TypeError, ValueError) as exc:
             return {"output": f"error: {exc}", "is_error": True}
 
-        result = self._execute_action(state, action, episode_id, tool_name="enter_text", tool_input=tool_input)
+        result = self._execute_action(state, action, episode, tool_name="enter_text", tool_input=tool_input)
         if result.get("is_error"):
             return result
 
         output = {"ok": True}
         return {"output": json.dumps(output, ensure_ascii=False), "is_error": False}
 
-    def _call_keyboard_text(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode_id: str) -> dict[str, Any]:
+    def _call_keyboard_text(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Execute keyboard_text tool."""
         text = tool_input.get("text", "")
         if not isinstance(text, str):
@@ -693,10 +680,10 @@ class ToolsAPIHandler:
                 "output": f"error: keyboard_text supports only US-keyboard ASCII characters; unsupported characters: {unsupported!r}",
                 "is_error": True,
             }
-        return self._execute_input(state, episode_id, "keyboard_text", tool_input,
+        return self._execute_input(state, episode, "keyboard_text", tool_input,
             lambda: state.input.text(text))
 
-    def _call_keyboard_tap(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode_id: str) -> dict[str, Any]:
+    def _call_keyboard_tap(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Execute keyboard_tap tool."""
         keys = tool_input.get("keys", [])
         if not keys:
@@ -722,14 +709,14 @@ class ToolsAPIHandler:
         if not home_chord and (any(k in ("ctrl", "control", "shift", "alt") for k in normalized_keys)
                 or (has_meta and non_modifiers != ["h"] and non_modifiers)
                 or any(k in native_keys or (len(k) == 1 and k.isascii()) for k in non_modifiers)):
-            return self._execute_input(state, episode_id, "keyboard_tap", tool_input,
+            return self._execute_input(state, episode, "keyboard_tap", tool_input,
                 lambda: state.input.keypress(normalized_keys))
 
         try:
             if has_meta and len(non_modifiers) == 0:
                 action = build_action("home", {})
             elif len(non_modifiers) == 0:
-                return self._call_noop_with_screenshot(state, episode_id)
+                return self._call_noop_with_screenshot(state, episode)
             elif has_meta and len(non_modifiers) == 1 and non_modifiers[0] == "h":
                 action = build_action("home", {})
             elif len(non_modifiers) == 1:
@@ -749,18 +736,17 @@ class ToolsAPIHandler:
         except (TypeError, ValueError) as exc:
             return {"output": f"error: {exc}", "is_error": True}
 
-        return self._execute_action(state, action, episode_id, tool_name="keyboard_tap", tool_input=tool_input)
+        return self._execute_action(state, action, episode, tool_name="keyboard_tap", tool_input=tool_input)
 
     def _execute_input(
         self,
         state: BridgeEpisodeState,
-        episode_id: str,
+        episode: Episode,
         tool_name: str,
         tool_input: dict[str, Any],
         invoke: Callable[[], Awaitable[None]],
     ) -> dict[str, Any]:
         async def execute(env: Any) -> dict[str, Any]:
-            state.require_active(episode_id)
             started = time.monotonic()
             try:
                 try:
@@ -770,7 +756,7 @@ class ToolsAPIHandler:
                         tool_name=tool_name, tool_input=tool_input,
                         mobilegym_action={"type": "input"},
                         duration_ms=int((time.monotonic() - started) * 1000),
-                        error=str(exc), episode_id=episode_id,
+                        error=str(exc), episode_id=episode,
                     )
                     return {"output": str(exc), "is_error": True}
                 screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
@@ -778,7 +764,7 @@ class ToolsAPIHandler:
                     tool_name=tool_name, tool_input=tool_input,
                     mobilegym_action={"type": "input"},
                     duration_ms=int((time.monotonic() - started) * 1000),
-                    error=None, episode_id=episode_id, screenshot=screenshot,
+                    error=None, episode_id=episode, screenshot=screenshot,
                 )
                 output = {
                     "action_output": "ok", "data": screenshot["data"],
@@ -790,14 +776,14 @@ class ToolsAPIHandler:
                 if state.input.contact_active:
                     await state.input.release()
                 raise
-        future = asyncio.run_coroutine_threadsafe(state.run_env(execute), state.owner_loop)
+        future = asyncio.run_coroutine_threadsafe(state.run_env(execute, episode=episode), state.owner_loop)
         return future_result(future, self.request_timeout_sec)
 
     def _execute_action(
         self,
         state: BridgeEpisodeState,
         action: Any,
-        episode_id: str,
+        episode: Episode,
         *,
         tool_name: str,
         tool_input: dict[str, Any],
@@ -806,7 +792,6 @@ class ToolsAPIHandler:
         action_payload = action_to_dict(action)
 
         async def step_env(env: Any) -> dict[str, Any]:
-            state.require_active(episode_id)
             started = time.monotonic()
             step_result = await _maybe_await(env.step(action))
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -822,7 +807,7 @@ class ToolsAPIHandler:
                 mobilegym_action=action_payload,
                 duration_ms=duration_ms,
                 error=None,
-                episode_id=episode_id,
+                episode_id=episode,
                 screenshot=screenshot,
             )
 
@@ -837,12 +822,11 @@ class ToolsAPIHandler:
 
             return {"output": json.dumps(output_data), "is_error": False}
 
-        future = asyncio.run_coroutine_threadsafe(state.run_env(step_env), state.owner_loop)
+        future = asyncio.run_coroutine_threadsafe(state.run_env(step_env, episode=episode), state.owner_loop)
         return future_result(future, self.request_timeout_sec)
 
-    def _call_noop_with_screenshot(self, state: BridgeEpisodeState, episode_id: str) -> dict[str, Any]:
+    def _call_noop_with_screenshot(self, state: BridgeEpisodeState, episode: Episode) -> dict[str, Any]:
         async def get_screenshot(env: Any) -> dict[str, Any]:
-            state.require_active(episode_id)
             observation = await _maybe_await(env.get_observation())
             screenshot = _encode_observation_screenshot(observation)
             output_data = {
@@ -854,7 +838,7 @@ class ToolsAPIHandler:
             }
             return {"output": json.dumps(output_data), "is_error": False}
 
-        future = asyncio.run_coroutine_threadsafe(state.run_env(get_screenshot), state.owner_loop)
+        future = asyncio.run_coroutine_threadsafe(state.run_env(get_screenshot, episode=episode), state.owner_loop)
         return future_result(future, self.request_timeout_sec)
 
     def _send_json(self, handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:

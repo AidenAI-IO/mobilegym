@@ -4,7 +4,10 @@ import asyncio
 import inspect
 import threading
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
+
+from aico.protocol.setup_token_registry import SetupTokenRegistry
 
 from .aico_app import AicoAppSession
 from .input import SimulatorInput
@@ -43,6 +46,25 @@ def benchmark_task_id_from_headers(headers: Any) -> str:
     return ""
 
 
+@dataclass(frozen=True, eq=False)
+class Episode:
+    """One successful start or reset, even if a caller reuses an episode ID."""
+
+    id: str
+
+
+@dataclass(eq=False)
+class TaskRoute:
+    task_id: str
+    state: "BridgeEpisodeState"
+    setup_tokens: SetupTokenRegistry = field(default_factory=SetupTokenRegistry)
+    released: bool = False
+
+    def check(self) -> None:
+        if self.released:
+            raise StaleEpisodeError("task route was released")
+
+
 class BridgeTaskRouter:
     """Maps benchmark task ids to bridge states.
 
@@ -57,9 +79,9 @@ class BridgeTaskRouter:
         self.states = list(states)
         self.default_state = self.states[0]
         self._lock = threading.Lock()
-        self._task_to_state: dict[str, BridgeEpisodeState] = {}
-        self._state_to_task: dict[BridgeEpisodeState, str] = {}
+        self._routes: dict[str, TaskRoute] = {}
         self._next_index = 0
+        self._pristine = True
 
     @classmethod
     def from_state(cls, state: "BridgeEpisodeState | BridgeTaskRouter") -> "BridgeTaskRouter":
@@ -67,59 +89,71 @@ class BridgeTaskRouter:
             return state
         return cls([state])
 
-    def state_for_headers(self, headers: Any) -> "BridgeEpisodeState":
-        return self.state_for_task_id(benchmark_task_id_from_headers(headers))
-
-    def state_for_task_id(self, task_id: str | None) -> "BridgeEpisodeState":
+    def _task_id(self, task_id: str | None) -> str:
         task_id = str(task_id or "").strip()
-        if not task_id:
-            if len(self.states) > 1:
-                raise MissingBenchmarkTaskIDError(f"{BENCHMARK_TASK_ID_HEADER} header is required")
-            return self.default_state
-        with self._lock:
-            existing = self._task_to_state.get(task_id)
-            if existing is not None:
-                return existing
-            state = self._choose_state_locked()
-            self._task_to_state[task_id] = state
-            self._state_to_task[state] = task_id
-            return state
+        if not task_id and len(self.states) > 1:
+            raise MissingBenchmarkTaskIDError(f"{BENCHMARK_TASK_ID_HEADER} header is required")
+        return task_id
 
-    def existing_state_for_task_id(self, task_id: str | None) -> "BridgeEpisodeState | None":
-        task_id = str(task_id or "").strip()
-        if not task_id:
-            if len(self.states) > 1:
-                raise MissingBenchmarkTaskIDError(f"{BENCHMARK_TASK_ID_HEADER} header is required")
-            return self.default_state
+    def reserve(self, task_id: str) -> TaskRoute:
+        task_id = self._task_id(task_id)
         with self._lock:
-            return self._task_to_state.get(task_id)
+            if task_id not in self._routes:
+                self._routes[task_id] = TaskRoute(task_id, self._choose_state_locked())
+                self._pristine = False
+            return self._routes[task_id]
 
-    def release_task_id(self, task_id: str | None) -> bool:
-        task_id = str(task_id or "").strip()
-        if not task_id:
-            if len(self.states) > 1:
-                raise MissingBenchmarkTaskIDError(f"{BENCHMARK_TASK_ID_HEADER} header is required")
-            return False
+    def existing_route(self, task_id: str) -> TaskRoute | None:
         with self._lock:
-            state = self._task_to_state.pop(task_id, None)
-            if state is None:
-                return False
-            self._state_to_task.pop(state, None)
+            return self._routes.get(self._task_id(task_id))
+
+    def lookup(self, task_id: str) -> tuple["BridgeEpisodeState", Episode]:
+        """Snapshot the episode while its assignment is still protected."""
+        state, episode = self.screen_target(task_id)
+        if episode is None:
+            raise StaleEpisodeError("no active episode")
+        return state, episode
+
+    def screen_target(self, task_id: str) -> tuple["BridgeEpisodeState", Episode | None]:
+        """Only a pristine standalone simulator can be previewed before setup."""
+        task_id = self._task_id(task_id)
+        with self._lock:
+            route = self._routes.get(task_id)
+            if not task_id and self._pristine:
+                return self.default_state, self.default_state.active_episode
+            if route is None:
+                raise StaleEpisodeError("no route for task")
+            episode = route.state.active_episode
+            if episode is None:
+                raise StaleEpisodeError("no active episode")
+            return route.state, episode
+
+    async def release(self, route: TaskRoute) -> bool:
+        # Detach before dropping the environment lock. Queued setup/start
+        # requests for this reservation must fail even if its ID is reused.
+        async def cleanup(env: Any) -> bool:
+            route.check()
+            await route.state.clear_episode()
+            with self._lock:
+                route.released = True
+                del self._routes[route.task_id]
             return True
+
+        return await route.state.run_env(cleanup)
 
     def task_map(self) -> dict[str, int]:
         with self._lock:
             return {
-                task_id: self.states.index(state)
-                for task_id, state in self._task_to_state.items()
-                if state in self.states
+                task_id: self.states.index(route.state)
+                for task_id, route in self._routes.items() if task_id
             }
 
     def _choose_state_locked(self) -> "BridgeEpisodeState":
+        occupied = {route.state for route in self._routes.values()}
         for offset in range(len(self.states)):
             index = (self._next_index + offset) % len(self.states)
             state = self.states[index]
-            if state not in self._state_to_task:
+            if state not in occupied:
                 self._next_index = (index + 1) % len(self.states)
                 return state
         raise NoBridgeEnvAvailableError("no MobileGym bridge environment is available for a new benchmark task")
@@ -130,7 +164,7 @@ class BridgeEpisodeState:
         self.env = env
         self.input = SimulatorInput(env)
         self.owner_loop = owner_loop or asyncio.get_event_loop()
-        self.active_episode_id: str | None = None
+        self.active_episode: Episode | None = None
         self.action_log: list[dict[str, Any]] = []
         # Set by /api/setup for tasks that configure the simulated Aico App.
         self.aico_app: AicoAppSession | None = None
@@ -139,31 +173,52 @@ class BridgeEpisodeState:
         self._pending_sync_reset: asyncio.Task[Any] | None = None
         self._restart_task: asyncio.Task[bool] | None = None
 
-    async def start_episode(self, episode_id: str) -> dict[str, str]:
+    @property
+    def active_episode_id(self) -> str | None:
+        episode = self.active_episode
+        return episode.id if episode else None
+
+    async def clear_episode(self) -> None:
+        """Called under the environment lock. Keep ownership if cleanup fails."""
+        if self.input.contact_active:
+            await self.input.release()
+        self.active_episode = None
+        self.aico_app = None
+
+    def _publish(self, episode_id: str, app: AicoAppSession | None = None) -> None:
+        self.action_log = []
+        self._action_counter = 0
+        self.aico_app = app
+        self.active_episode = Episode(episode_id)
+
+    async def start_episode(self, episode_id: str, *, route: TaskRoute | None = None) -> dict[str, str]:
         episode_id = str(episode_id or "").strip()
         if not episode_id:
             raise ValueError("episode_id is required")
         async with self._env_lock:
+            if route:
+                route.check()
             await self._await_pending_restart()
-            if self.input.contact_active:
-                await self.input.release()
-            self.active_episode_id = episode_id
-            self.action_log = []
-            self._action_counter = 0
+            await self.clear_episode()
+            self._publish(episode_id)
         return {"episode_id": episode_id}
 
     async def reset_episode(
         self,
         episode_id: str,
         app_ids: list[str] | None = None,
+        *,
+        route: TaskRoute | None = None,
+        configure: Callable[[Any], Awaitable[AicoAppSession | None]] | None = None,
     ) -> dict[str, Any]:
         episode_id = str(episode_id or "").strip()
         if not episode_id:
             raise ValueError("episode_id is required")
         async with self._env_lock:
+            if route:
+                route.check()
             await self._await_pending_restart()
-            if self.input.contact_active:
-                await self.input.release()
+            await self.clear_episode()
             reset_ran = False
             for attempt in range(2):
                 reset = getattr(self.env, "reset", None)
@@ -180,9 +235,8 @@ class BridgeEpisodeState:
                     raise TimeoutError(
                         f"environment reset timed out after {EPISODE_RESET_TIMEOUT_SEC}s: {exc}"
                     ) from exc
-            self.active_episode_id = episode_id
-            self.action_log = []
-            self._action_counter = 0
+            app = await configure(self.env) if configure else None
+            self._publish(episode_id, app)
         return {"episode_id": episode_id, "reset": reset_ran}
 
     async def _run_reset(
@@ -299,29 +353,29 @@ class BridgeEpisodeState:
             return await result
         return result
 
-    async def end_episode(self, episode_id: str) -> dict[str, Any]:
-        episode_id = self.require_active(episode_id)
+    async def end_episode(self, episode_id: str | Episode) -> dict[str, Any]:
         async with self._env_lock:
-            if self.active_episode_id != episode_id:
-                raise StaleEpisodeError("stale episode_id")
-            if self.input.contact_active:
-                await self.input.release()
+            episode_id = self.require_active(episode_id)
+            await self.clear_episode()
             logs = list(self.action_log)
-            self.active_episode_id = None
         return {"episode_id": episode_id, "action_log": logs}
 
-    def require_active(self, episode_id: str | None) -> str:
-        episode_id = str(episode_id or "").strip()
-        if not episode_id or episode_id != self.active_episode_id:
+    def require_active(self, episode_id: str | Episode | None) -> str:
+        active = self.active_episode
+        if active is None or episode_id not in (active, active.id):
             raise StaleEpisodeError("stale episode_id")
-        return episode_id
+        return active.id
 
-    async def run_env(self, fn: Callable[[Any], Any | Awaitable[Any]]) -> Any:
+    async def run_env(
+        self, fn: Callable[[Any], Any | Awaitable[Any]], *, episode: Episode | None = None,
+    ) -> Any:
         running_loop = asyncio.get_running_loop()
         if running_loop is not self.owner_loop:
             raise RuntimeError("env work must run on the MobileGym owner loop")
         async with self._env_lock:
             await self._await_pending_restart()
+            if episode is not None:
+                self.require_active(episode)
             result = fn(self.env)
             if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
                 return await result
@@ -334,7 +388,7 @@ class BridgeEpisodeState:
         mobilegym_action: dict[str, Any],
         duration_ms: int,
         error: str | None,
-        episode_id: str | None = None,
+        episode_id: str | Episode | None = None,
         screenshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         active_episode_id = self.require_active(episode_id or self.active_episode_id)

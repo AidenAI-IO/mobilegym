@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from aico.bridge.episode import BridgeEpisodeState, BridgeTaskRouter
+from aico.bridge.episode import BridgeEpisodeState, BridgeTaskRouter, Episode
 from aico.bridge.actions import action_to_dict
 from aico.bridge.server import BridgeServer
 
@@ -179,7 +179,7 @@ def test_invoke_provider_screenshot(bridge_server):
 def test_invoke_touch_gesture_tap(bridge_server):
     """Test POST /api/tools/touch_gesture with tap."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-002"
+    state.active_episode = Episode("test-episode-002")
 
     request_body = json.dumps({"input": {"type": "tap", "point": {"x": 500, "y": 800}}}).encode()
     req = Request(
@@ -208,7 +208,7 @@ def test_invoke_touch_gesture_tap(bridge_server):
 def test_invoke_touch_gesture_tap_accepts_top_level_string_coordinates(bridge_server):
     """Regression test for Go environment bridge payloads that include top-level x/y."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-002b"
+    state.active_episode = Episode("test-episode-002b")
 
     request_body = json.dumps({"input": {"type": "tap", "x": "135", "y": "705"}}).encode()
     req = Request(
@@ -232,7 +232,7 @@ def test_invoke_touch_gesture_tap_accepts_top_level_string_coordinates(bridge_se
 def test_invoke_touch_gesture_tap_accepts_list_point(bridge_server):
     """Regression test for agent traces that emit point as [x, y]."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-002c"
+    state.active_episode = Episode("test-episode-002c")
 
     request_body = json.dumps({"input": {"type": "tap", "point": [498, 828]}}).encode()
     req = Request(
@@ -256,7 +256,7 @@ def test_invoke_touch_gesture_tap_accepts_list_point(bridge_server):
 def test_invoke_keyboard_text(bridge_server):
     """Test POST /api/tools/keyboard_text."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-003"
+    state.active_episode = Episode("test-episode-003")
 
     request_body = json.dumps({"input": {"text": "hello world"}}).encode()
     req = Request(
@@ -303,7 +303,7 @@ def test_timed_out_keyboard_input_is_cancelled_before_later_actions():
     thread = Thread(target=loop.run_forever, daemon=True)
     thread.start()
     state = BridgeEpisodeState(BlockingEnv(), loop)
-    state.active_episode_id = "ep-timeout"
+    state.active_episode = Episode("ep-timeout")
     server = BridgeServer(state, host="127.0.0.1", port=0, request_timeout_sec=0.05)
     base_url = server.start()
     try:
@@ -351,7 +351,7 @@ def test_timed_out_drag_screenshot_releases_active_contact():
     thread = Thread(target=loop.run_forever, daemon=True)
     thread.start()
     state = BridgeEpisodeState(BlockingEnv(), loop)
-    state.active_episode_id = "ep-drag-timeout"
+    state.active_episode = Episode("ep-drag-timeout")
     server = BridgeServer(state, host="127.0.0.1", port=0, request_timeout_sec=0.05)
     base_url = server.start()
     try:
@@ -398,7 +398,7 @@ def test_timed_out_mobilegym_step_is_cancelled_before_later_actions():
     thread = Thread(target=loop.run_forever, daemon=True)
     thread.start()
     state = BridgeEpisodeState(BlockingEnv(), loop)
-    state.active_episode_id = "ep-step-timeout"
+    state.active_episode = Episode("ep-step-timeout")
     server = BridgeServer(state, host="127.0.0.1", port=0, request_timeout_sec=0.05)
     base_url = server.start()
     try:
@@ -429,7 +429,7 @@ def test_timed_out_mobilegym_step_is_cancelled_before_later_actions():
 ])
 def test_invoke_enter_text_maps_to_mobilegym_type_action(bridge_server, text, focus):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-enter-text"
+    state.active_episode = Episode("test-episode-enter-text")
 
     request_body = json.dumps({"input": {"text": text, "focus": focus}}).encode()
     req = Request(
@@ -452,7 +452,7 @@ def test_invoke_enter_text_maps_to_mobilegym_type_action(bridge_server, text, fo
 
 def test_invoke_enter_text_preserves_exact_whitespace(bridge_server):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-enter-text-whitespace"
+    state.active_episode = Episode("test-episode-enter-text-whitespace")
 
     req = Request(
         f"{base_url}/api/tools/enter_text",
@@ -476,7 +476,7 @@ def test_invoke_enter_text_preserves_exact_whitespace(bridge_server):
 
 def test_invoke_quick_action_handles_mobilegym_common_actions(bridge_server):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-quick-actions"
+    state.active_episode = Episode("test-episode-quick-actions")
 
     for action, expected_type in [
         ("spotlight_search", "SWIPE"),
@@ -523,7 +523,7 @@ def test_invoke_quick_action_handles_mobilegym_common_actions(bridge_server):
 
 def test_dismiss_panel_does_not_swipe_over_the_soft_keyboard(bridge_server):
     _server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-dismiss-panel"
+    state.active_episode = Episode("test-episode-dismiss-panel")
     evaluated = []
 
     async def evaluate(script, *args):
@@ -547,7 +547,7 @@ def test_dismiss_panel_does_not_swipe_over_the_soft_keyboard(bridge_server):
 
 def test_invoke_quick_action_rejects_legacy_platform_argument(bridge_server):
     _server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-legacy-platform"
+    state.active_episode = Episode("test-episode-legacy-platform")
 
     req = Request(
         f"{base_url}/api/tools/quick_action",
@@ -566,7 +566,7 @@ def test_invoke_quick_action_rejects_legacy_platform_argument(bridge_server):
 
 def test_invoke_keyboard_tap_keycode_app_switch_uses_swipe(bridge_server):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-keyboard-app-switch"
+    state.active_episode = Episode("test-episode-keyboard-app-switch")
 
     req = Request(
         f"{base_url}/api/tools/keyboard_tap",
@@ -592,7 +592,7 @@ def test_invoke_keyboard_tap_keycode_app_switch_uses_swipe(bridge_server):
 )
 def test_invoke_keyboard_tap_keycode_aliases_preserve_actions(bridge_server, key_name, action_type):
     server, base_url, state = bridge_server
-    state.active_episode_id = f"test-episode-keyboard-{key_name.lower()}"
+    state.active_episode = Episode(f"test-episode-keyboard-{key_name.lower()}")
 
     req = Request(
         f"{base_url}/api/tools/keyboard_tap",
@@ -612,7 +612,7 @@ def test_invoke_keyboard_tap_keycode_aliases_preserve_actions(bridge_server, key
 def test_invoke_keyboard_text_accepts_plain_text_fallback(bridge_server):
     """Matches the Go keyboard_text fallback for bare plain text input."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-003b"
+    state.active_episode = Episode("test-episode-003b")
 
     request_body = json.dumps({"raw_input": "plain text"}).encode()
     req = Request(
@@ -633,7 +633,7 @@ def test_invoke_keyboard_text_accepts_plain_text_fallback(bridge_server):
 
 def test_invoke_enter_text_rejects_removed_or_missing_arguments(bridge_server):
     _server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-enter-text-invalid"
+    state.active_episode = Episode("test-episode-enter-text-invalid")
 
     for tool_input in (
         {"text": "hello"},
@@ -659,7 +659,7 @@ def test_invoke_rejects_non_object_json_body(bridge_server):
     from urllib.error import HTTPError
 
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-bad-body"
+    state.active_episode = Episode("test-episode-bad-body")
 
     req = Request(
         f"{base_url}/api/tools/touch_gesture",
@@ -706,7 +706,7 @@ def test_invoke_stale_episode_returns_conflict(bridge_server, monkeypatch):
     from aico.bridge.episode import StaleEpisodeError
 
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-stale"
+    state.active_episode = Episode("test-episode-stale")
 
     def fail_require_active(episode_id):
         raise StaleEpisodeError("stale episode_id")
@@ -729,7 +729,7 @@ def test_invoke_stale_episode_returns_conflict(bridge_server, monkeypatch):
 
 def test_touch_gesture_rejects_non_string_type(bridge_server):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-bad-gesture"
+    state.active_episode = Episode("test-episode-bad-gesture")
 
     request_body = json.dumps({"input": {"type": {"kind": "tap"}, "point": {"x": 500, "y": 800}}}).encode()
     req = Request(
@@ -749,7 +749,7 @@ def test_touch_gesture_rejects_non_string_type(bridge_server):
 @pytest.mark.parametrize("duration_ms", [0, 10_001])
 def test_touch_gesture_drag_rejects_out_of_range_duration(bridge_server, duration_ms):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-bad-drag-duration"
+    state.active_episode = Episode("test-episode-bad-drag-duration")
 
     request_body = json.dumps({
         "input": {
@@ -777,7 +777,7 @@ def test_touch_gesture_drag_rejects_out_of_range_duration(bridge_server, duratio
 @pytest.mark.parametrize("speed", [1e-308, 10 ** 400])
 def test_touch_gesture_rejects_extreme_swipe_speed(bridge_server, speed):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-extreme-swipe-speed"
+    state.active_episode = Episode("test-episode-extreme-swipe-speed")
 
     request_body = json.dumps({
         "input": {
@@ -815,7 +815,7 @@ def test_mouse_scroll_preserves_delta_direction_and_magnitude(
     bridge_server, delta, start_y, end_y, duration_ms
 ):
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-scroll-magnitude"
+    state.active_episode = Episode("test-episode-scroll-magnitude")
 
     request_body = json.dumps({"input": {"delta": delta}}).encode()
     req = Request(
@@ -842,7 +842,7 @@ def test_mouse_scroll_preserves_delta_direction_and_magnitude(
 def test_invoke_without_token_still_works(bridge_server):
     """Test tool invocation without token still works (auth removed)."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-004"
+    state.active_episode = Episode("test-episode-004")
 
     request_body = json.dumps({"input": {"type": "tap", "point": {"x": 500, "y": 500}}}).encode()
     req = Request(
@@ -861,7 +861,7 @@ def test_invoke_without_token_still_works(bridge_server):
 def test_invoke_unknown_tool_returns_error(bridge_server):
     """Test invoking unknown tool returns error."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-005"
+    state.active_episode = Episode("test-episode-005")
 
     request_body = json.dumps({"input": {"type": "tap", "point": {"x": 500, "y": 500}}}).encode()
     req = Request(
@@ -882,7 +882,7 @@ def test_invoke_unknown_tool_returns_error(bridge_server):
 def test_decode_tool_input_formats(bridge_server):
     """Test various input formats are decoded correctly."""
     server, base_url, state = bridge_server
-    state.active_episode_id = "test-episode-006"
+    state.active_episode = Episode("test-episode-006")
 
     # Test raw_input format
     request_body = json.dumps({"raw_input": '{"text": "test"}'}).encode()
@@ -939,7 +939,7 @@ def test_multi_env_tools_require_benchmark_task_id_header():
     envs = [mock_env_factory(), mock_env_factory()]
     states = [BridgeEpisodeState(env, loop) for env in envs]
     for index, state in enumerate(states):
-        state.active_episode_id = f"ep-{index}"
+        state.active_episode = Episode(f"ep-{index}")
     server = BridgeServer(BridgeTaskRouter(states), host="127.0.0.1", port=0)
     base_url = server.start()
     try:
@@ -1221,6 +1221,7 @@ def test_reset_episode_recreates_env_after_final_timeout(monkeypatch):
         env = AlwaysTimeoutEnv()
         state = BridgeEpisodeState(env, asyncio.get_running_loop())
 
+        await state.start_episode("old")
         with pytest.raises(TimeoutError, match="reset timed out"):
             await state.reset_episode("episode-1", app_ids=[])
 
@@ -1319,7 +1320,7 @@ def test_reset_episode_keeps_timed_out_restart_isolated_until_it_finishes(monkey
     asyncio.run(run())
 
 
-def test_setup_token_deduplicates_concurrent_and_completed_requests():
+def test_setup_token_deduplicates_concurrent_and_completed_requests(monkeypatch):
     import asyncio
 
     class BlockingResetEnv:
@@ -1360,8 +1361,18 @@ def test_setup_token_deduplicates_concurrent_and_completed_requests():
     try:
         first.start()
         assert env.reset_entered.wait(timeout=2)
+        route = server.router.existing_route("task.setup-token")
+        entry, = route.setup_tokens._entries.values()
+        waiting = Event()
+        original_wait = entry.completed.wait
+
+        def observed_wait(timeout=None):
+            waiting.set()
+            return original_wait(timeout)
+
+        monkeypatch.setattr(entry.completed, "wait", observed_wait)
         second.start()
-        time.sleep(0.1)
+        assert waiting.wait(timeout=2)
         assert env.reset_calls == 1
         env.allow_reset.set()
         first.join(timeout=5)
@@ -1374,6 +1385,13 @@ def test_setup_token_deduplicates_concurrent_and_completed_requests():
         setup({"episode_id": "episode-1", "setup_token": "token-1"})
         assert env.reset_calls == 1
 
+        setup({"episode_id": "episode-1", "setup_token": "token-2"})
+        assert env.reset_calls == 2
+        from urllib.error import HTTPError
+
+        with pytest.raises(HTTPError) as exc:
+            setup({"episode_id": "episode-1", "setup_token": "token-1"})
+        assert exc.value.code == 409
         setup({"episode_id": "episode-1", "setup_token": "token-2"})
         assert env.reset_calls == 2
 
@@ -1412,7 +1430,7 @@ def test_multi_env_tools_route_by_benchmark_task_id_header():
     envs = [mock_env_factory(), mock_env_factory()]
     states = [BridgeEpisodeState(env, loop) for env in envs]
     for index, state in enumerate(states):
-        state.active_episode_id = f"ep-{index}"
+        state.active_episode = Episode(f"ep-{index}")
     server = BridgeServer(BridgeTaskRouter(states), host="127.0.0.1", port=0)
     base_url = server.start()
     try:
@@ -1420,6 +1438,7 @@ def test_multi_env_tools_route_by_benchmark_task_id_header():
             ("task.alpha", {"x": 111, "y": 222}),
             ("task.beta", {"x": 333, "y": 444}),
         ]:
+            server.router.reserve(task_id)
             request_body = json.dumps({"input": {"type": "tap", "point": point}}).encode()
             req = Request(
                 f"{base_url}/api/tools/touch_gesture",
@@ -1440,73 +1459,6 @@ def test_multi_env_tools_route_by_benchmark_task_id_header():
             "action_type": "CLICK",
             "data": {"point": [333.0, 444.0]},
         }
-    finally:
-        server.stop()
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=2)
-        loop.close()
-
-
-def test_multi_env_tools_return_capacity_error_until_task_released():
-    import asyncio
-    from urllib.error import HTTPError
-
-    loop = asyncio.new_event_loop()
-    thread = Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-
-    envs = [mock_env_factory()]
-    states = [BridgeEpisodeState(envs[0], loop)]
-    states[0].active_episode_id = "ep-0"
-    server = BridgeServer(BridgeTaskRouter(states), host="127.0.0.1", port=0)
-    base_url = server.start()
-    try:
-        for task_id in ("task.alpha", "task.beta"):
-            request_body = json.dumps({"input": {"type": "tap", "point": {"x": 500, "y": 500}}}).encode()
-            req = Request(
-                f"{base_url}/api/tools/touch_gesture",
-                data=request_body,
-                method="POST",
-                headers={"Content-Type": "application/json", "benchmark-task-id": task_id},
-            )
-            if task_id == "task.alpha":
-                with urlopen(req, timeout=5) as resp:
-                    assert resp.status == 200
-            else:
-                with pytest.raises(HTTPError) as exc_info:
-                    urlopen(req, timeout=5)
-                assert exc_info.value.code == 429
-                data = json.loads(exc_info.value.read().decode())
-                assert data["error"] == "no_bridge_env_available"
-
-        release_req = Request(
-            f"{base_url}/api/release",
-            data=b"{}",
-            method="POST",
-            headers={"Content-Type": "application/json", "benchmark-task-id": "task.alpha"},
-        )
-        with urlopen(release_req, timeout=5) as resp:
-            assert resp.status == 200
-
-        assert states[0].active_episode_id is None
-        setup_req = Request(
-            f"{base_url}/api/setup",
-            data=json.dumps({"episode_id": "ep-beta"}).encode(),
-            method="POST",
-            headers={"Content-Type": "application/json", "benchmark-task-id": "task.beta"},
-        )
-        with urlopen(setup_req, timeout=5) as resp:
-            assert resp.status == 200
-
-        request_body = json.dumps({"input": {"type": "tap", "point": {"x": 500, "y": 500}}}).encode()
-        req = Request(
-            f"{base_url}/api/tools/touch_gesture",
-            data=request_body,
-            method="POST",
-            headers={"Content-Type": "application/json", "benchmark-task-id": "task.beta"},
-        )
-        with urlopen(req, timeout=5) as resp:
-            assert resp.status == 200
     finally:
         server.stop()
         loop.call_soon_threadsafe(loop.stop)

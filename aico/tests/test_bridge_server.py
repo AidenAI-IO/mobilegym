@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import types
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import urllib.error
 import urllib.request
 from enum import Enum
@@ -181,9 +181,9 @@ class RunningBridge:
         OwnerLoop.__exit__(self.owner, *exc)
 
 
-def request_json(base_url, method, path, payload=None, timeout=2):
+def request_json(base_url, method, path, payload=None, timeout=2, task_id=None):
     data = None
-    headers = {}
+    headers = {"benchmark-task-id": task_id} if task_id else {}
     if method != "GET":
         data = json.dumps(payload or {}).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -413,6 +413,7 @@ def test_setup_fails_when_foreground_app_cannot_open():
         assert status == 500
         assert body["ok"] is False
         assert "browser page" in body["error"]["message"]
+        assert bridge.state.active_episode_id is None
 
 
 def test_setup_token_cache_includes_foreground_app_id():
@@ -465,7 +466,7 @@ def test_wait_timeout_preserves_concurrent_completion(completion_phase, fails):
                 self.first_wait = False
                 if completion_phase == "before_done":
                     self.complete()
-                raise TimeoutError("caller wait expired")
+                raise FutureTimeoutError("caller wait expired")
             return super().result(timeout)
 
         def cancel(self):
@@ -517,51 +518,143 @@ def test_submit_to_state_cancels_work_after_wait_timeout():
         assert cancelled.wait(timeout=1)
 
 
+def test_rejected_requests_do_not_reserve_a_route():
+    with RunningBridge() as bridge:
+        for path, payload in [
+            ("/api/tools/touch_gesture", {"input": {"type": "tap", "x": 1, "y": 1}}),
+            ("/api/providers/mnk", {"operation": "click", "click": {"x": 1, "y": 1}}),
+            ("/api/providers/screenshot", {}),
+            ("/tap", {"episode_id": "old", "x": 1, "y": 1}),
+            ("/episode/end", {"episode_id": "old"}),
+            ("/screenshot", {"episode_id": "old"}),
+            ("/state", {}),
+            ("/route", {}),
+        ]:
+            assert request_json(bridge.base_url, "POST", path, payload, task_id="unknown")[0] == 409
+        assert request_json(bridge.base_url, "POST", "/episode/start", task_id="unknown")[0] == 400
+        assert request_json(bridge.base_url, "POST", "/api/setup", task_id="new")[0] == 200
+        assert request_json(bridge.base_url, "POST", "/api/setup", task_id="unknown")[0] == 429
+        assert request_json(bridge.base_url, "POST", "/api/release", task_id="new")[0] == 200
+        assert request_json(bridge.base_url, "POST", "/api/setup", task_id="unknown")[0] == 200
+
+
 @pytest.mark.parametrize("failure", ["error", "timeout"])
-def test_release_frees_task_route_when_episode_end_fails(failure):
-    with OwnerLoop() as owner:
-        state = BridgeEpisodeState(FakeEnv(owner.loop), owner_loop=owner.loop)
-        router = BridgeTaskRouter([state])
-        server = BridgeServer(router, host="127.0.0.1", port=0, request_timeout_sec=0.05)
-        server.start()
-        cancelled = threading.Event()
+def test_release_retains_route_until_cleanup_succeeds(failure):
+    with RunningBridge(request_timeout_sec=0.5) as bridge:
+        def post(path, task="alpha", payload=None):
+            return request_json(bridge.base_url, "POST", path, payload, task_id=task)
 
-        def post(path, task_id, payload):
-            request = urllib.request.Request(
-                f"{server.base_url}{path}",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json", "benchmark-task-id": task_id},
-                method="POST",
-            )
-            with urllib.request.urlopen(request, timeout=2) as response:
-                return response.status, json.loads(response.read())
+        payload = {"episode_id": "ep-alpha", "setup_token": "token"}
+        assert post("/api/setup", payload=payload)[0] == 200
+        attempts = []
 
+        async def cancel_contact(script, args):
+            attempts.append(args["operation"])
+            if failure == "error" and len(attempts) == 1:
+                raise RuntimeError("episode cleanup failed")
+
+        bridge.env.page = types.SimpleNamespace(evaluate=cancel_contact)
+        bridge.state.input.contact_active = True
+        if failure == "timeout":
+            bridge.server.submit(bridge.state._env_lock.acquire())
+            try:
+                assert post("/api/release")[0] == 504
+            finally:
+                bridge.owner.loop.call_soon_threadsafe(bridge.state._env_lock.release)
+        else:
+            assert post("/api/release")[0] == 503
+
+        assert post("/api/setup", "beta")[0] == 429
+        assert post("/api/setup", payload=payload)[0] == 200
+        assert bridge.env.reset_calls == 1
+        assert post("/api/release")[1]["data"]["released"] is True
+        assert attempts == ["cancel"] * (2 if failure == "error" else 1)
+        assert bridge.state.active_episode_id is None
+        assert post("/api/setup", "beta")[0] == 200
+
+
+@pytest.mark.parametrize("path,payload", [
+    ("/api/tools/touch_gesture", {"input": {"type": "tap", "x": 1, "y": 2}}),
+    ("/api/providers/mnk", {"operation": "click", "click": {"x": 1, "y": 2}}),
+])
+def test_replaced_episode_rejects_admitted_input_even_with_reused_id(path, payload, monkeypatch):
+    with RunningBridge() as bridge:
+        def setup():
+            return request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "same"}, task_id="a")
+
+        assert setup()[0] == 200
+        dispatch = bridge.server.tools_api._submit_tool_call
+
+        def replace_then_dispatch(*args):
+            assert setup()[0] == 200
+            return dispatch(*args)
+
+        monkeypatch.setattr(bridge.server.tools_api, "_submit_tool_call", replace_then_dispatch)
+        assert request_json(bridge.base_url, "POST", path, payload, task_id="a")[0] == 409
+        assert bridge.env.reset_calls == 2
+        assert bridge.env.actions == []
+        assert bridge.state.action_log == []
+
+
+def test_setup_publishes_only_after_seed_and_retries_after_failure():
+    with RunningBridge() as bridge, ThreadPoolExecutor() as executor:
+        entered = threading.Event()
+        proceed = asyncio.Event()
+
+        async def seed(script, args):
+            if not entered.is_set():
+                entered.set()
+                await proceed.wait()
+                raise RuntimeError("seed failed")
+
+        bridge.env.page = types.SimpleNamespace(evaluate=seed)
+        payload = {"setup_token": "seed", "initial_state": {"apps": {}}, "aico_app": {}}
+        assert start_episode(bridge)[0] == 200
+        future = executor.submit(request_json, bridge.base_url, "POST", "/api/setup", payload, 5)
         try:
-            status, _ = post("/api/setup", "task.alpha", {"episode_id": "ep-alpha", "setup_token": "token"})
-            assert status == 200
-
-            async def failed_end(episode_id):
-                if failure == "error":
-                    raise RuntimeError("episode cleanup failed")
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    cancelled.set()
-                    raise
-
-            state.end_episode = failed_end
-            status, result = post("/api/release", "task.alpha", {})
-            assert status == 200
-            assert result["data"]["released"] is True
-            assert router.task_map() == {}
-            assert server.setup_tokens.clear_completed_for_task("task.alpha") == 0
-            if failure == "timeout":
-                assert cancelled.wait(timeout=1)
-
-            status, _ = post("/api/setup", "task.beta", {"episode_id": "ep-beta"})
-            assert status == 200
+            assert entered.wait(timeout=2)
+            assert bridge.state.active_episode_id is None
+            assert request_json(bridge.base_url, "POST", "/api/providers/mnk", {})[0] == 409
+            assert request_json(bridge.base_url, "GET", "/api/phone-bridge/status")[1] == {"connected": False}
         finally:
-            server.stop()
+            bridge.owner.loop.call_soon_threadsafe(proceed.set)
+        assert future.result()[0] == 500
+        assert bridge.state.active_episode_id is None
+        assert request_json(bridge.base_url, "POST", "/api/setup", payload)[0] == 200
+        assert bridge.env.reset_calls == 2
+        assert request_json(bridge.base_url, "GET", "/api/phone-bridge/status")[1]["connected"]
+
+
+def test_queued_setup_cannot_seed_a_reassigned_environment(monkeypatch):
+    with RunningBridge() as bridge, ThreadPoolExecutor() as executor:
+        def post(path, task, payload=None):
+            return request_json(bridge.base_url, "POST", path, payload, task_id=task, timeout=5)
+
+        assert post("/api/setup", "old")[0] == 200
+        router = bridge.server.router
+        entered, proceed = threading.Event(), threading.Event()
+        reserve = router.reserve
+
+        def delay_after_reservation(task_id):
+            route = reserve(task_id)
+            if task_id == "old":
+                entered.set()
+                assert proceed.wait(timeout=4)
+            return route
+
+        monkeypatch.setattr(router, "reserve", delay_after_reservation)
+        payload = {"initial_state": {"apps": {}}, "aico_app": {}}
+        future = executor.submit(post, "/api/setup", "old", payload)
+        try:
+            assert entered.wait(timeout=2)
+            assert post("/api/release", "old")[0] == 200
+            assert post("/api/setup", "new", {"episode_id": "new"})[0] == 200
+        finally:
+            proceed.set()
+        assert future.result()[0] == 409
+        assert bridge.env.reset_calls == 2
+        assert bridge.state.active_episode_id == "new"
+        assert bridge.state.aico_app is None
 
 
 def test_api_screen_is_removed():
@@ -619,8 +712,6 @@ def test_provider_screenshot_routes_by_task_id():
             screenshot=b"beta-frame", width=333, height=444, mime_type="image/jpeg"
         )
         states = [BridgeEpisodeState(env, owner_loop=owner.loop) for env in envs]
-        states[0].active_episode_id = "ep-alpha"
-        states[1].active_episode_id = "ep-beta"
         server = BridgeServer(BridgeTaskRouter(states), host="127.0.0.1", port=0)
         try:
             server.start()
@@ -630,8 +721,8 @@ def test_provider_screenshot_routes_by_task_id():
             assert body["data"]["env_count"] == 2
             assert body["data"]["active_routes"] == {}
 
-            server.router.state_for_task_id("task.alpha")
-            server.router.state_for_task_id("task.beta")
+            for task in ("task.alpha", "task.beta"):
+                assert request_json(server.base_url, "POST", "/api/setup", task_id=task)[0] == 200
             status, body = request_json(server.base_url, "GET", "/api/concurrent")
             assert status == 200
             assert body["data"]["active_routes"] == {"task.alpha": 0, "task.beta": 1}
