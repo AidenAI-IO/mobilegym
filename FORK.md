@@ -21,10 +21,14 @@ Sync at least once a month, and before every service release.
 
 ```bash
 git remote add upstream https://github.com/Purewhiter/mobilegym.git  # once
+git fetch origin main
 git fetch upstream main
-git checkout -b chore/sync-upstream-<yyyy-mm> origin/main
+git checkout -b "chore/sync-upstream-$(date +%Y%m%d-%H%M)" origin/main
 git merge --no-ff upstream/main
 ```
+
+Fetch `origin` as well as `upstream`, so the sync branch includes the latest
+fork commits and the validation covers them together with upstream.
 
 Validate the merge before opening the pull request:
 
@@ -49,3 +53,11 @@ the shared history.
 
 Keep this table current: add a row when a fork change lands, and remove it
 once upstream ships an equivalent change.
+
+## Disabled upstream workflows
+
+`Sync main into demo` (`.github/workflows/sync-main-into-demo.yml`) maintains
+upstream's `demo` branch, which the fork does not use. It is disabled in the
+repository's Actions settings rather than deleted, so upstream changes to the
+file still merge cleanly. Re-enable it with
+`gh workflow enable "Sync main into demo" -R AidenAI-IO/mobilegym`.
