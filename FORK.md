@@ -45,14 +45,18 @@ the shared history.
 
 ## Fork changes
 
-| Change | Files | Upstream candidate |
-| --- | --- | --- |
-| Reset shares one deadline across `resetState`, navigation, readiness and app data loading; an explicit empty `app_ids` list skips eager loading; timeouts report the phase that stalled | `bench_env/env/mobile_gym.py`, `os/data/selectAppDataLoaders.ts`, `os/OSContext.tsx` | Yes |
-| Android fling inertia for swipe release | `os/androidFling.ts`, `os/simInput.ts` | Yes |
-| ScrollLab app with fixed scroll targets for scroll regression suites | `apps/ScrollLab/` | Optional; it exists for Aico's scroll benchmarks |
+| Change | Files |
+| --- | --- |
+| Reset shares one deadline across `resetState`, navigation, readiness and app data loading; an explicit empty `app_ids` list skips eager loading; timeouts report the phase that stalled | `bench_env/env/mobile_gym.py`, `os/data/selectAppDataLoaders.ts`, `os/OSContext.tsx` |
+| Android fling inertia for swipe release | `os/androidFling.ts`, `os/simInput.ts` |
+| ScrollLab app with fixed scroll targets for scroll regression suites | `apps/ScrollLab/` |
+| Queued broadcasts skip receivers that unregistered before delivery, so a torn-down WMR widget cannot restart its render loop | `os/BroadcastBus.ts` |
+| Control center connectivity tiles are module-level components, so clock ticks no longer remount them | `os/components/SystemShade.tsx` |
+| Run provenance pins every diff formatting option and resolves HEAD once for both the patch and `git_commit` | `bench_env/version.py` |
 
-Keep this table current: add a row when a fork change lands, and remove it
-once upstream ships an equivalent change.
+Fork changes are maintained here and are not proposed upstream. Keep this
+table current: add a row when a fork change lands, and remove it once
+upstream ships an equivalent change.
 
 ## Disabled upstream workflows
 
