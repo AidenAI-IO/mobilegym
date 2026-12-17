@@ -111,6 +111,7 @@ export const WheelColumn: React.FC<{
     };
 
     const unregister = registerSimulatedScroll(el, {
+      inertia: 'wheel',
       onStart: () => {
         simulatedScroll = true;
         scrollingRef.current = true;

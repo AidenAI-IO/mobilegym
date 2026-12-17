@@ -22,6 +22,8 @@ export type SimCoordSpace = 'css' | 'physical';
 export type SimCoordOptions = { coords?: SimCoordSpace; dpr?: number };
 
 interface SimulatedScrollListener {
+  /** Snapping wheels use the upstream step-based tail before settling. */
+  inertia?: 'wheel';
   onStart: () => void;
   onStep: () => void;
   onEnd: () => void;
@@ -59,9 +61,9 @@ export interface SimInputAPI {
       steps?: number;
       /** 是否开启松手惯性（默认 true） */
       inertia?: boolean;
-      /** 惯性时长上限（ms）；省略时使用 Android fling 模型算出的时长 */
+      /** Fling duration cap in ms, or total inertia time for a snapping wheel. */
       inertiaMs?: number;
-      /** @deprecated 旧的固定衰减系数，Android fling 模型不再使用 */
+      /** Per-step decay for snapping wheels. Regular lists use Android fling. */
       inertiaDecay?: number;
     },
   ) => Promise<void>;
@@ -723,8 +725,24 @@ export function initSimInput(): void {
 
             dispatchTouch(el, 'touchend', e.x, e.y);
             dispatchPointer(el, 'pointerup', e.x, e.y, { buttons: 0 });
-            // Android fling, including the app scroll listener on each step.
-            if (inertia && scrollTarget && !pageHandlesGesture) {
+            if (!inertia || !scrollTarget || pageHandlesGesture) return;
+            if (listener?.inertia === 'wheel') {
+              // Preserve the wheel's step timing and travel before onEnd snaps.
+              const inertiaMs = Math.max(0, inertiaCapMs ?? 450);
+              if (inertiaMs === 0) return;
+              const inertiaDecay = Math.min(0.98, Math.max(0.1, opts?.inertiaDecay ?? 0.86));
+              const inertiaSteps = Math.max(6, Math.round(steps * 0.8));
+              const tailDt = inertiaMs / inertiaSteps;
+              let vx = stepScrollX * 1.5;
+              let vy = stepScrollY * 1.5;
+              for (let i = 0; i < inertiaSteps; i++) {
+                vx *= inertiaDecay;
+                vy *= inertiaDecay;
+                if (Math.abs(vx) < 0.5 && Math.abs(vy) < 0.5) break;
+                scrollBy(vx, vy);
+                await sleep(tailDt);
+              }
+            } else {
               const scrollDX = -dx;
               const scrollDY = -dy;
               const travel = Math.hypot(scrollDX, scrollDY);
