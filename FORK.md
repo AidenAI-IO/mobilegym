@@ -56,6 +56,8 @@ the shared history.
 | Queued broadcasts skip receivers that unregistered before delivery, so a torn-down WMR widget cannot restart its render loop | `os/BroadcastBus.ts` |
 | Control center connectivity tiles are module-level components, so clock ticks no longer remount them | `os/components/SystemShade.tsx` |
 | Run provenance pins every diff formatting option and resolves HEAD once for both the patch and `git_commit` | `bench_env/version.py` |
+| Reset rebuilds the page once after a Playwright page, target or browser crash instead of retrying navigation on the dead page | `bench_env/env/mobile_gym.py` |
+| Aico environment bridge, simulated Aico App and bridge launcher ([`aico/README.md`](aico/README.md)) | `aico/` |
 
 Fork changes are maintained here and are not proposed upstream. Keep this
 table current: add a row when a fork change lands, and remove it once
