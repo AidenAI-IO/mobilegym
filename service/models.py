@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from bench_env.env import Action, ActionType
 
@@ -28,7 +28,14 @@ class CreatedSession(SessionInfo):
 AppId = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")]
 Coordinate = Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)]
 Point = Annotated[list[Coordinate], Field(min_length=2, max_length=2)]
-Duration = Annotated[int, Field(ge=1, le=10000)]
+
+
+def whole_milliseconds(value):
+    # JSON clients can serialize whole milliseconds as 450 or 450.0.
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+Duration = Annotated[int, Field(ge=1, le=10000), BeforeValidator(whole_milliseconds)]
 
 
 class Reset(RequestBody):

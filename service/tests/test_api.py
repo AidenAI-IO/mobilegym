@@ -123,3 +123,19 @@ async def test_failed_start_releases_capacity(api):
     env.close.assert_awaited_once()
     pool.factory = AsyncMock
     await allocate(c)
+
+
+@pytest.mark.asyncio
+async def test_motion_accepts_whole_json_numbers_without_truncation(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    env.step.return_value = SimpleNamespace(observation=SimpleNamespace(screenshot_bytes=b"frame"))
+    action = {"type": "SWIPE", "point1": [500, 750], "point2": [500, 250]}
+    for duration in (True, "450", 450.5, 0, 10001):
+        response = await c.post(path + "/actions", headers=auth, json={**action, "duration": duration})
+        assert response.status_code == 422
+    response = await c.post(path + "/actions", headers=auth, json={**action, "duration": 450.0})
+    assert response.status_code == 200
+    env.step.assert_awaited_once()
+    assert env.step.await_args.args[0].data["duration"] == 450

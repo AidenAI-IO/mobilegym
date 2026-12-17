@@ -52,7 +52,7 @@ the shared history.
 | --- | --- |
 | Reset shares one deadline across `resetState`, navigation, readiness and app data loading; an explicit empty `app_ids` list skips eager loading; timeouts report the phase that stalled | `bench_env/env/mobile_gym.py`, `os/data/selectAppDataLoaders.ts`, `os/OSContext.tsx` |
 | Android fling inertia for swipe release | `os/androidFling.ts`, `os/simInput.ts` |
-| ScrollLab app with fixed scroll targets for scroll regression suites | `apps/ScrollLab/` |
+| ScrollLab app with fixed scroll targets for scroll regression suites and native app launch | `apps/ScrollLab/`, `bench_env/env/mobile_gym.py` |
 | Queued broadcasts skip receivers that unregistered before delivery, so a torn-down WMR widget cannot restart its render loop | `os/BroadcastBus.ts` |
 | Control center connectivity tiles are module-level components, so clock ticks no longer remount them | `os/components/SystemShade.tsx` |
 | [Virtual phone API](service/README.md) for isolated browser sessions, screen capture and actions | `service/`, `.github/workflows/phone-service.yml` |

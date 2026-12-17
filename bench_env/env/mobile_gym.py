@@ -283,6 +283,9 @@ class MobileGymEnv(BaseMobileEnv):
         "Calculator": "calculator",
         # calculator2 - 计算器2
         "计算器2": "calculator2",
+        # scroll_lab - 列表实验室
+        "列表实验室": "scroll_lab",
+        "Scroll Lab": "scroll_lab",
         # clock - 时钟
         "时钟": "clock",
         "Clock": "clock",
