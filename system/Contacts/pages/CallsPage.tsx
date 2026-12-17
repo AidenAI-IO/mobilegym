@@ -128,7 +128,7 @@ const DialpadOverlay: React.FC<{
       <div className="absolute left-0 right-0 bottom-[86px] bg-app-surface rounded-t-[24px] shadow-[0_-12px_28px_rgba(0,0,0,0.10)] overflow-hidden">
         <div className="px-6 pt-5 pb-2">
           <div className="relative flex items-center justify-center min-h-[44px]">
-            <div className="text-center text-[28px] font-semibold tracking-wider text-app-text min-h-[36px] px-10">
+            <div data-dialpad-digits={digits} className="text-center text-[28px] font-semibold tracking-wider text-app-text min-h-[36px] px-10">
               {digits || '\u00A0'}
             </div>
             <button

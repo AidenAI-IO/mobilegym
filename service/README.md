@@ -108,9 +108,15 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | POST /os | Use a typed operation on the simulated OS and return JSON |
 | GET /clipboard | Read the phone clipboard as a JSON object with a `text` field |
 | PUT /clipboard | Set the phone clipboard from `{"text":"café"}` and return 204 |
-| GET /state | Read structured simulator state |
+| GET /state | Read structured simulator state including transient controls in `ui` |
 | PATCH /state | Seed app data, OS state or text files and return 204 |
 | GET /route | Read the active app and path, or an empty object on the home screen |
+
+The read-only `ui` object reflects mounted controls with a rendered layout.
+The dial pad reports `ui.dialpad.digits` as a string, including leading zeros
+and the empty field. The stopwatch reports `ui.stopwatch.running` and
+`ui.stopwatch.laps` (a count). Check the active route along with these fields.
+A missing control has no entry in `ui`.
 
 Coordinates are normalized to 0–1000 on each axis. Durations are in
 milliseconds. Use `{"type":"CLICK","point":[500,250]}` for a tap or

@@ -123,7 +123,22 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
     @app.get(path + "/state")
     async def state(phone: Phone):
         try:
-            return await phone.env.get_state()
+            snapshot = await phone.env.get_state()
+            # These transient controls live in React, outside the persisted app stores.
+            ui = await phone.env.page.evaluate("""() => {
+                const visible = selector => Array.from(document.querySelectorAll(selector))
+                    .find(el => el.getClientRects().length > 0);
+                const pad = visible('[data-dialpad-digits]');
+                const watch = visible('[data-stopwatch-running]');
+                const result = {};
+                if (pad) result.dialpad = {digits: pad.dataset.dialpadDigits};
+                if (watch) result.stopwatch = {
+                    running: watch.dataset.stopwatchRunning === 'true',
+                    laps: Number(watch.dataset.stopwatchLaps),
+                };
+                return result;
+            }""")
+            return {**snapshot, "ui": ui}
         except RuntimeError as exc:
             raise HTTPException(503, "State unavailable") from exc
 
