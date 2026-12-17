@@ -5,6 +5,8 @@ services:
       context: ..
       dockerfile: service/Dockerfile
       target: web
+      args:
+        NODE_IMAGE: ${MOBILEGYM_NODE_IMAGE:-node:22-bookworm-slim}
     # The API shares this network namespace so Chromium can use a loopback origin.
     ports:
       - "127.0.0.1:${MOBILEGYM_PORT:-9090}:9090"
@@ -19,6 +21,9 @@ services:
       context: ..
       dockerfile: service/Dockerfile
       target: api
+      args:
+        PYTHON_IMAGE: ${MOBILEGYM_PYTHON_IMAGE:-python:3.12-slim-bookworm}
+        DEBIAN_MIRROR: ${MOBILEGYM_DEBIAN_MIRROR:-}
     init: true
     network_mode: service:web
     shm_size: 1gb
