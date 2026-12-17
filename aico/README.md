@@ -47,5 +47,5 @@ Point an Agent daemon at the bridge with
 
 ```bash
 pip install -r bench_env/requirements.txt requests pytest pytest-asyncio
-pytest aico/tests -o asyncio_mode=auto
+python -m pytest -c bench_env/tests/pytest.ini --rootdir . aico/tests bench_env/tests/common/test_reset_recovery.py
 ```

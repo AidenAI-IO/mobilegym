@@ -40,7 +40,7 @@ npm ci --include=optional
 npm run build
 npx vitest run
 pip install -r bench_env/requirements.txt requests pytest-asyncio flaky
-pytest bench_env/tests -m "not live" -c bench_env/tests/pytest.ini --rootdir .
+python -m pytest bench_env/tests aico/tests -m "not live" -c bench_env/tests/pytest.ini --rootdir .
 ```
 
 Merge the pull request with a merge commit, not a squash, so later syncs keep
@@ -62,6 +62,12 @@ the shared history.
 Fork changes are maintained here and are not proposed upstream. Keep this
 table current: add a row when a fork change lands, and remove it once
 upstream ships an equivalent change.
+
+## Fork CI
+
+[`Aico bridge`](.github/workflows/aico-bridge.yml) runs the offline bridge and
+browser reset recovery tests on pull requests into `main` and pushes to `main`
+that change `aico/`, `bench_env/` or the workflow itself.
 
 ## Disabled upstream workflows
 
