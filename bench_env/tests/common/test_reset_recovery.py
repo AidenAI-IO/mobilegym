@@ -81,16 +81,41 @@ async def test_reset_does_not_restart_after_a_navigation_timeout() -> None:
 
 
 @pytest.mark.asyncio
-async def test_recovery_cannot_outlive_reset_timeout(monkeypatch):
-    env = _CrashingEnv([RuntimeError("Page.evaluate: Page crashed")])
+async def test_reset_retries_after_context_creation_is_cancelled(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
 
-    async def stalled_restart():
-        await asyncio.sleep(1)
-        raise AssertionError("restart did not respect the reset budget")
+    browser = AsyncMock()
+    browser.is_connected = Mock(return_value=True)
+    env = MobileGymEnv(url="http://localhost", verbose=False, browser=browser)
+    env._browser = browser
+    env._page = AsyncMock()
+    env._page.evaluate.side_effect = RuntimeError("Page.evaluate: Page crashed")
+    context = AsyncMock()
+    cancelled = asyncio.Event()
 
-    monkeypatch.setattr(env, "restart", stalled_restart)
+    async def new_context(**kwargs):
+        if not cancelled.is_set():
+            try:
+                await asyncio.sleep(1)
+                raise AssertionError("restart did not respect the reset budget")
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return context
+
+    browser.new_context.side_effect = new_context
+    monkeypatch.setattr(env, "_attach_page_listeners", Mock())
+    monkeypatch.setattr(env, "_wait_ready", AsyncMock())
     with pytest.raises(TimeoutError, match="restart"):
         await env.reset(timeout_ms=50)
+    assert cancelled.is_set()
+
+    await env.reset(app_ids=["clock"], timeout_ms=1000)
+    assert env.page is context.new_page.return_value
+    assert browser.new_context.await_count == 2
+    await env.reset(app_ids=[])
+    assert browser.new_context.await_count == 2
+    await env.close()
 
 
 @pytest.mark.asyncio

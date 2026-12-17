@@ -465,6 +465,7 @@ class MobileGymEnv(BaseMobileEnv):
         self._current_task_id: str = ""
         self._browser_logger: Optional[logging.Logger] = None
         self._fresh = False  # True after start(), skip first reset
+        self._recovery_pending = False
 
         # Profiling
         from bench_env.env.stopwatch import StopWatch
@@ -686,6 +687,7 @@ class MobileGymEnv(BaseMobileEnv):
         except Exception as e:
             logger.debug(f"Error during MobileGymEnv.close(): {type(e).__name__}: {e}")
         self._pw = self._browser = self._context = self._page = None
+        self._recovery_pending = False
 
     async def restart(self) -> "MobileGymEnv":
         """Rebuild context + page on the existing browser for a clean slate.
@@ -819,20 +821,27 @@ class MobileGymEnv(BaseMobileEnv):
         self._agent_message = None
         self._agent_answer = None
         deadline = time.monotonic() + max(1, timeout_ms) / 1000
-        try:
-            await self._reset_page(app_ids, timeout_ms, deadline)
-        except Exception as e:
-            if not _is_page_crash(e):
-                raise
-            logger.warning(
-                f"{self._log_prefix}[page#{self._page_seq}] reset: page crashed, rebuilding it: "
-                f"{type(e).__name__}: {e}"
-            )
+        if not self._recovery_pending:
             try:
-                await asyncio.wait_for(self.restart(), timeout=deadline - time.monotonic())
-            except (asyncio.TimeoutError, PlaywrightTimeoutError) as exc:
-                raise TimeoutError(f"reset timed out during restart (budget={timeout_ms}ms)") from exc
-            await self._reset_page(app_ids, timeout_ms, deadline)
+                await self._reset_page(app_ids, timeout_ms, deadline)
+                return
+            except Exception as e:
+                if not _is_page_crash(e):
+                    raise
+                logger.warning(
+                    f"{self._log_prefix}[page#{self._page_seq}] reset: page crashed, rebuilding it: "
+                    f"{type(e).__name__}: {e}"
+                )
+
+        # A cancelled restart can leave no page, or a partially initialized one.
+        # Skip navigation on the next reset until a restart has succeeded.
+        self._recovery_pending = True
+        try:
+            await asyncio.wait_for(self.restart(), timeout=deadline - time.monotonic())
+        except (asyncio.TimeoutError, PlaywrightTimeoutError) as exc:
+            raise TimeoutError(f"reset timed out during restart (budget={timeout_ms}ms)") from exc
+        self._recovery_pending = False
+        await self._reset_page(app_ids, timeout_ms, deadline)
 
     async def _reset_page(self, app_ids: list[str] | None, timeout_ms: int, deadline: float) -> None:
         """Bring the current page back to the simulator's initial state."""
