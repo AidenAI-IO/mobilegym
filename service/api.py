@@ -14,7 +14,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import MobileGymEnv
-from .models import CreatedSession, Lease, OpenApp, PhoneAction, Reset, SessionInfo, StatePatch, to_action
+from .models import (
+    Clipboard, CreatedSession, KeyboardText, KeyPress, Lease, OpenApp, PhoneAction,
+    PhoneInput, Reset, SessionInfo, StatePatch, to_action,
+)
 from .sessions import Session, Sessions
 
 
@@ -121,6 +124,37 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
             }""",
             {key: value for key, value in body.model_dump().items() if value},
         )
+        return Response(status_code=204)
+
+    @app.get(path + "/clipboard")
+    async def clipboard(phone: Phone) -> Clipboard:
+        text = await phone.env.page.evaluate("() => window.__OS__.clipboard.getText() ?? ''")
+        return Clipboard(text=text)
+
+    @app.put(path + "/clipboard", status_code=204)
+    async def write_clipboard(phone: Phone, body: Clipboard):
+        await phone.env.page.evaluate("text => window.__OS__.clipboard.copyText(text, 'remote')", body.text)
+        return Response(status_code=204)
+
+    @app.post(path + "/input", status_code=204)
+    async def send_input(phone: Phone, body: PhoneInput):
+        page = phone.env.page
+        if isinstance(body, KeyboardText):
+            await page.keyboard.type(body.text)
+        elif isinstance(body, KeyPress):
+            # Paste from this virtual phone, never from the browser host.
+            if "Control" in body.keys and body.keys[-1].lower() == "v":
+                text = (await clipboard(phone)).text
+                if text:
+                    await page.keyboard.insert_text(text)
+            else:
+                await page.keyboard.press("+".join(body.keys))
+        else:
+            await page.evaluate("""() => {
+                const os = window.__OS__;
+                if (os.shade?.isOpen?.()) os.shade.close();
+                else if (os.keyboard?.isVisible?.()) os.keyboard.hide();
+            }""")
         return Response(status_code=204)
 
     @app.get(path + "/route")

@@ -68,6 +68,42 @@ class StatePatch(RequestBody):
         return files
 
 
+class Clipboard(RequestBody):
+    text: str = Field(max_length=1_000_000)
+
+
+class KeyboardText(RequestBody):
+    type: Literal["text"]
+    text: str = Field(min_length=1, max_length=4096)
+
+
+class KeyPress(RequestBody):
+    type: Literal["press"]
+    keys: list[str] = Field(min_length=1, max_length=4)
+
+    @field_validator("keys")
+    @classmethod
+    def validate_keys(cls, keys: list[str]) -> list[str]:
+        modifiers = {"Control", "Alt", "Shift"}
+        named = {
+            "Enter", "Tab", "Space", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight",
+            "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown",
+        }
+        for key in keys:
+            if key not in modifiers | named and not (len(key) == 1 and key.isascii() and key.isprintable()):
+                raise ValueError("Unknown key")
+        if len(set(keys)) != len(keys) or sum(k not in modifiers for k in keys) != 1:
+            raise ValueError("Provide one key with optional modifiers")
+        return [k for k in keys if k in modifiers] + [k for k in keys if k not in modifiers]
+
+
+class DismissPanel(RequestBody):
+    type: Literal["dismiss_panel"]
+
+
+PhoneInput = Annotated[KeyboardText | KeyPress | DismissPanel, Field(discriminator="type")]
+
+
 class SystemKey(RequestBody):
     type: Literal["HOME", "BACK", "RECENT", "ENTER"]
 

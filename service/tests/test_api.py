@@ -179,3 +179,22 @@ async def test_state_patch_validates_all_files_before_writing(api):
     result = await c.patch(path + "/state", json={"files": [file]}, headers=auth)
     assert result.status_code == 204
     assert env.page.evaluate.await_args.args[1]["files"] == [{**file, "mime_type": "text/plain"}]
+
+
+@pytest.mark.asyncio
+async def test_keyboard_paste_uses_only_the_owned_phone_clipboard(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    _, other = await allocate(c)
+    page = next(iter(pool.active.values())).env.page
+    page.evaluate.return_value = "café"
+    assert (await c.get(path + "/clipboard", headers=other)).status_code == 404
+    for keys in (["Control", "x", "v"], ["Control+v"]):
+        r = await c.post(path + "/input", headers=auth, json={"type": "press", "keys": keys})
+        assert r.status_code == 422
+    for keys in (["v", "Control"], ["Control", "Shift", "V"]):
+        page.keyboard.insert_text.reset_mock()
+        r = await c.post(path + "/input", headers=auth, json={"type": "press", "keys": keys})
+        assert r.status_code == 204
+        page.keyboard.insert_text.assert_awaited_once_with("café")
+    page.keyboard.press.assert_not_awaited()

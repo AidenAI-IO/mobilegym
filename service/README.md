@@ -104,6 +104,9 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | POST /reset | Reset and preload optional `app_ids`, then return 204 |
 | GET /screenshot | Return the current screen as JPEG |
 | POST /actions | Apply one action and return its resulting JPEG in the same response |
+| POST /input | Send keyboard input or dismiss the open shade or soft keyboard and return 204 |
+| GET /clipboard | Read the phone clipboard as a JSON object with a `text` field |
+| PUT /clipboard | Set the phone clipboard from `{"text":"café"}` and return 204 |
 | GET /state | Read structured simulator state |
 | PATCH /state | Seed app data, OS state or text files and return 204 |
 | GET /route | Read the active app and path, or an empty object on the home screen |
@@ -124,6 +127,16 @@ milliseconds. Record client elapsed time separately for transport comparisons.
 - Invalid actions return 422. Browser failures and operation timeouts can
   return 503 and 504. Check the screen before retrying a failed action,
   since dispatch may have succeeded before capture failed.
+
+## Edit a focused field
+
+Send `{"type":"text","text":"hello"}` to `POST /input` for native keyboard
+events, or `{"type":"press","keys":["Control","v"]}` to paste from the
+current phone's simulated clipboard. Focus the field first. Each key chord
+accepts one key and optional Control, Shift and Alt modifiers.
+`{"type":"dismiss_panel"}` closes the shade or hides the soft keyboard.
+Use `GET /screenshot` when you need a frame after input. The session token
+is required for input and clipboard operations.
 
 ## Seed a phone
 
