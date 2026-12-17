@@ -48,6 +48,22 @@ def _log_env_info(env: "MobileGymEnv", message: str) -> None:
 def _log_env_debug(env: "MobileGymEnv", message: str) -> None:
     logger.debug(_env_message(env, message))
 
+
+_PAGE_CRASH_MARKERS = (
+    "page crashed",
+    "target crashed",
+    "target closed",
+    "browser closed",
+    "has been closed",
+)
+
+
+def _is_page_crash(exc: BaseException) -> bool:
+    """True when Playwright reports that the page, context or browser is gone."""
+    message = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in message for marker in _PAGE_CRASH_MARKERS)
+
+
 class ActionHandler:
     """
     Base class for action handlers.
@@ -787,11 +803,29 @@ class MobileGymEnv(BaseMobileEnv):
             app_ids: App IDs whose heavy data loaders should be preloaded.
                      None loads every registered loader; [] skips eager loading.
             timeout_ms: Total budget shared by reset, retries, and readiness.
+
+        A crashed page cannot be repaired by navigating it again, so a crash
+        rebuilds the context and page once through restart() and resets the
+        rebuilt page with a fresh budget.
         """
         self._step_count = 0
         self._done = False
         self._agent_message = None
         self._agent_answer = None
+        try:
+            await self._reset_page(app_ids, timeout_ms)
+        except Exception as e:
+            if not _is_page_crash(e):
+                raise
+            logger.warning(
+                f"{self._log_prefix}[page#{self._page_seq}] reset: page crashed, rebuilding it: "
+                f"{type(e).__name__}: {e}"
+            )
+            await self.restart()
+            await self._reset_page(app_ids, timeout_ms)
+
+    async def _reset_page(self, app_ids: list[str] | None, timeout_ms: int) -> None:
+        """Bring the current page back to the simulator's initial state."""
         deadline = time.monotonic() + max(1, timeout_ms) / 1000
 
         # First reset after start() — page is already clean, skip reload
@@ -824,6 +858,8 @@ class MobileGymEnv(BaseMobileEnv):
                     )
                 return  # success
             except Exception as e:
+                if _is_page_crash(e):
+                    raise
                 logger.warning(
                     f"{self._log_prefix}[page#{self._page_seq}] reset() attempt {attempt + 1}/{max_retries + 1} failed: "
                     f"{type(e).__name__}: {e}"
