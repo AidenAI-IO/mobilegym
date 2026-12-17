@@ -52,6 +52,8 @@ type InternalReceiver = {
   receiver: BroadcastReceiver;
   priority: number;
   order: number;
+  // Cleared on unregister so queued deliveries skip receivers that are gone.
+  registered: boolean;
 };
 
 const receiversByAction = new Map<string, InternalReceiver[]>();
@@ -92,7 +94,9 @@ export const BroadcastBus = {
     if (snapshot.length === 0) return;
     const cloned = cloneIntent({ ...intent, action });
     for (const item of snapshot) {
-      Promise.resolve().then(() => safeInvoke(item.receiver, cloned));
+      Promise.resolve().then(() => {
+        if (item.registered) safeInvoke(item.receiver, cloned);
+      });
     }
   },
 
@@ -122,14 +126,14 @@ export const BroadcastBus = {
       receiver,
       priority: Number.isFinite(opts?.priority) ? Number(opts!.priority) : 0,
       order: nextOrder++,
+      registered: true,
     };
     const list = receiversByAction.get(normalizedAction) ?? [];
     list.push(entry);
     receiversByAction.set(normalizedAction, list);
-    let active = true;
     return () => {
-      if (!active) return;
-      active = false;
+      if (!entry.registered) return;
+      entry.registered = false;
       const curr = receiversByAction.get(normalizedAction);
       if (!curr || curr.length === 0) return;
       const next = curr.filter((x) => x.id !== entry.id);

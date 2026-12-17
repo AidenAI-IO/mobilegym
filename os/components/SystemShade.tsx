@@ -5,6 +5,7 @@ import { useOS } from '../OSContext';
 import { useOsStateStore } from '../OsStateStore';
 import { useTheme } from '../ThemeContext';
 import * as TimeService from '../TimeService';
+import { useClockDate } from '../useSystemTime';
 import { SystemShadeService } from '../SystemShadeService';
 import { NotificationService } from '../NotificationService';
 import { QuickSettingsService } from '../QuickSettingsService';
@@ -53,6 +54,7 @@ import {
   BatteryMedium,
   Zap,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 
 function formatShadeDate(d: Date, locale: Locale): string {
   if (locale === 'en') {
@@ -218,6 +220,29 @@ const ScrollingTileText: React.FC<{
   );
 };
 
+// Defined at module level: a component created inside its parent's render gets a
+// new type on every parent render, which remounts it and resets its state and focus.
+const ConnectivityTile: React.FC<{
+  visual: ConnectivityTileVisual;
+  tileStyle: { className: string; style?: React.CSSProperties };
+  icon: LucideIcon;
+  iconKey: React.Key;
+  ariaLabel: string;
+  onClick: () => void;
+}> = ({ visual, tileStyle, icon: Icon, iconKey, ariaLabel, onClick }) => (
+  <button type="button" className={tileStyle.className} style={tileStyle.style} onClick={onClick} aria-label={ariaLabel}>
+    <div className="flex flex-1 items-center gap-3 min-w-0">
+      <span className={visual.iconSlotClassName}>
+        <Icon key={iconKey} size={26} strokeWidth={2} className={`block ${visual.iconClassName}`} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <ScrollingTileText text={visual.title} className={visual.titleClassName} />
+        <div className={`text-left text-[12px] ${visual.subtitleClassName}`}>{visual.subtitle}</div>
+      </div>
+    </div>
+  </button>
+);
+
 const NotificationCenterPanel: React.FC<{
   snapshot: OSNotificationSnapshot;
   onClose: () => void;
@@ -225,7 +250,8 @@ const NotificationCenterPanel: React.FC<{
   withBackground?: boolean;
 }> = ({ snapshot, onClose, onOpenNotification, withBackground = true }) => {
   const locale = useLocale();
-  const now = useMemo(() => TimeService.getDate(), [snapshot.items.length, snapshot.unreadCount]);
+  // Stays mounted while the shade is closed, so it must follow the clock, not other state.
+  const now = useClockDate();
   const timeText = useMemo(() => `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`, [now]);
   const dateText = useMemo(() => formatShadeDate(now, locale), [locale, now]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -554,7 +580,8 @@ const ControlCenterPanel: React.FC<{
     : null;
   const batteryBoltCoreColor = sbState.fastCharging ? 'rgba(0,0,0,0.92)' : 'rgba(0,0,0,0.78)';
   const batteryBoltHaloColor = systemTintColor;
-  const now = useMemo(() => TimeService.getDate(), [qs]);
+  // Stays mounted while the shade is closed, so it must follow the clock, not other state.
+  const now = useClockDate();
   const dateText = useMemo(() => formatShadeDate(now, locale), [locale, now]);
   const shadeText = useMemo(() => ({
     connected: locale === 'en' ? 'Connected' : '已连接',
@@ -596,41 +623,8 @@ const ControlCenterPanel: React.FC<{
     };
   };
 
-  const WifiTile = () => {
-    const visual = getWifiTileVisual(qs.wifiEnabled, wifiSsid, locale);
-    const t = getTileStyle(qs.wifiEnabled, visual.tileClassName);
-    return (
-      <button type="button" className={t.className} style={t.style} onClick={() => onToggle('wifiEnabled')} aria-label="Wi‑Fi">
-        <div className="flex flex-1 items-center gap-3 min-w-0">
-          <span className={visual.iconSlotClassName}>
-            <Wifi key={version} size={26} strokeWidth={2} className={`block ${visual.iconClassName}`} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <ScrollingTileText text={visual.title} className={visual.titleClassName} />
-            <div className={`text-left text-[12px] ${visual.subtitleClassName}`}>{visual.subtitle}</div>
-          </div>
-        </div>
-      </button>
-    );
-  };
-
-  const MobileDataTile = () => {
-    const visual = getMobileDataTileVisual(qs.mobileDataEnabled, shadeText.carrier, locale);
-    const t = getTileStyle(qs.mobileDataEnabled, visual.tileClassName);
-    return (
-      <button type="button" className={t.className} style={t.style} onClick={() => onToggle('mobileDataEnabled')} aria-label={shadeText.mobileData}>
-        <div className="flex flex-1 items-center gap-3 min-w-0">
-          <span className={visual.iconSlotClassName}>
-            <Signal key={version} size={26} strokeWidth={2} className={`block ${visual.iconClassName}`} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <ScrollingTileText text={visual.title} className={visual.titleClassName} />
-            <div className={`text-left text-[12px] ${visual.subtitleClassName}`}>{visual.subtitle}</div>
-          </div>
-        </div>
-      </button>
-    );
-  };
+  const wifiVisual = getWifiTileVisual(qs.wifiEnabled, wifiSsid, locale);
+  const mobileDataVisual = getMobileDataTileVisual(qs.mobileDataEnabled, shadeText.carrier, locale);
 
   const openSettings = () => {
     onClose();
@@ -844,8 +838,22 @@ const ControlCenterPanel: React.FC<{
       <div className="mt-5 px-4 pb-10">
         {/* top tiles */}
         <div className="grid grid-cols-2 gap-3">
-          <WifiTile />
-          <MobileDataTile />
+          <ConnectivityTile
+            visual={wifiVisual}
+            tileStyle={getTileStyle(qs.wifiEnabled, wifiVisual.tileClassName)}
+            icon={Wifi}
+            iconKey={version}
+            ariaLabel="Wi‑Fi"
+            onClick={() => onToggle('wifiEnabled')}
+          />
+          <ConnectivityTile
+            visual={mobileDataVisual}
+            tileStyle={getTileStyle(qs.mobileDataEnabled, mobileDataVisual.tileClassName)}
+            icon={Signal}
+            iconKey={version}
+            ariaLabel={shadeText.mobileData}
+            onClick={() => onToggle('mobileDataEnabled')}
+          />
         </div>
 
         {/* media + sliders */}
