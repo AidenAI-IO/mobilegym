@@ -21,14 +21,17 @@ Sync at least once a month, and before every service release.
 
 ```bash
 git remote add upstream https://github.com/Purewhiter/mobilegym.git  # once
-git fetch origin main
-git fetch upstream main
-git checkout -b "chore/sync-upstream-$(date +%Y%m%d-%H%M)" origin/main
-git merge --no-ff upstream/main
+
+git fetch origin main &&
+  git fetch upstream main &&
+  git checkout -b "chore/sync-upstream-$(date +%Y%m%d-%H%M)" origin/main &&
+  git merge --no-ff upstream/main
 ```
 
 Fetch `origin` as well as `upstream`, so the sync branch includes the latest
-fork commits and the validation covers them together with upstream.
+fork commits and the validation covers them together with upstream. The steps
+are chained so that a failed fetch or checkout stops the sync instead of
+branching from a stale `origin/main` or merging into the current branch.
 
 Validate the merge before opening the pull request:
 
