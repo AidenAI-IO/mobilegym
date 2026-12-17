@@ -666,7 +666,8 @@ def test_api_screen_is_removed():
         assert body["ok"] is False
 
 
-def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
+@pytest.mark.parametrize("fmt", ["jpeg", "png"])
+def test_provider_screenshot_encodes_browser_capture_at_requested_quality(fmt):
     png_buf = io.BytesIO()
     Image.new("RGB", (2, 1), "red").save(png_buf, format="PNG")
     png_bytes = png_buf.getvalue()
@@ -686,7 +687,7 @@ def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
                 server.base_url,
                 "POST",
                 "/api/providers/screenshot",
-                {"format": "jpeg", "quality": 20},
+                {"format": fmt, "quality": 20},
             )
         finally:
             server.stop()
@@ -694,10 +695,13 @@ def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
     assert status == 200
     meta = body["data"]["meta"]
     image = base64.b64decode(body["data"]["image"])
-    assert meta["pixel_format"] == "jpeg"
-    expected = io.BytesIO()
-    Image.new("RGB", (2, 1), "red").save(expected, format="JPEG", quality=20, subsampling=2)
-    assert image == expected.getvalue()
+    assert meta["pixel_format"] == fmt
+    if fmt == "jpeg":
+        expected = io.BytesIO()
+        Image.new("RGB", (2, 1), "red").save(expected, format="JPEG", quality=20, subsampling=2)
+        assert image == expected.getvalue()
+    else:
+        assert image == png_bytes
     assert "get_observation" not in env.calls
     assert meta["bytes"] == len(image)
 
@@ -1299,4 +1303,55 @@ def test_persistent_drag_cleans_up_on_reset_and_release():
         assert drag("drag_start")[0] == 200
         assert drag("drag_release")[0] == 200
         assert operations[-2:] == ["drag_start", "drag_release"]
+        assert not bridge.state.input.contact_active
+
+
+def test_invalid_input_cannot_dispatch_an_action():
+    with RunningBridge() as bridge:
+        assert start_episode(bridge)[0] == 200
+        for path in ("/api/setup", "/api/tools/keyboard_tap"):
+            req = urllib.request.Request(bridge.base_url + path, data=b"\xff")
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(req, timeout=2)
+            assert exc.value.code == 400
+
+        for incomplete in ({"start_x": 100}, {"start": {"x": 1, "y": 2}}, {"point1": {}}):
+            payload = {"episode_id": "ep1", **incomplete}
+            assert request_json(bridge.base_url, "POST", "/swipe", payload)[0] == 400
+
+        for args in ({}, {"delta": 1.5}, {"delta": True}):
+            status, body = request_json(bridge.base_url, "POST", "/api/tools/mouse_scroll", {"input": args})
+            assert status == 200 and body["is_error"]
+        assert not bridge.env.actions
+
+
+def test_keyboard_preserves_quoted_numbers_and_printable_key_case():
+    with RunningBridge() as bridge:
+        keyboard = RecordingKeyboard()
+        bridge.env.page = types.SimpleNamespace(keyboard=keyboard)
+        assert start_episode(bridge)[0] == 200
+        request_json(bridge.base_url, "POST", "/api/tools/keyboard_text", {"input": '"123"'})
+        request_json(bridge.base_url, "POST", "/api/tools/keyboard_tap", {"input": {"keys": ["A"]}})
+        assert keyboard.typed == ["123"]
+        assert keyboard.pressed == ["A"]
+
+
+def test_failed_drag_observation_cancels_new_contact():
+    with RunningBridge() as bridge:
+        operations = []
+
+        async def evaluate(script, args):
+            operations.append(args["operation"])
+
+        async def fail_capture():
+            raise RuntimeError("capture failed")
+
+        bridge.env.page = types.SimpleNamespace(evaluate=evaluate)
+        bridge.env.get_observation = fail_capture
+        assert start_episode(bridge)[0] == 200
+        status, body = request_json(bridge.base_url, "POST", "/api/providers/mnk", {
+            "operation": "drag_start", "drag_start": {"x": 100, "y": 200},
+        })
+        assert status == 500 and "capture failed" in body["error"]["message"]
+        assert operations == ["drag_start", "cancel"]
         assert not bridge.state.input.contact_active

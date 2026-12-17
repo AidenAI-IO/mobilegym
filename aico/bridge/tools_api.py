@@ -12,6 +12,7 @@ import math
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
@@ -263,7 +264,7 @@ class ToolsAPIHandler:
         raw_body = handler.rfile.read(content_length) if content_length else b"{}"
         try:
             request_body = json.loads(raw_body.decode("utf-8"))
-        except json.JSONDecodeError:
+        except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json(handler, 400, {"error": "bad_json", "output": "invalid JSON body", "is_error": True})
             return
         if not isinstance(request_body, dict):
@@ -396,12 +397,6 @@ class ToolsAPIHandler:
                 trimmed = input_value.strip()
                 if trimmed in ("", "null"):
                     return ""
-                # If it's a quoted string, unwrap it
-                if trimmed.startswith('"') and trimmed.endswith('"'):
-                    try:
-                        return json.loads(trimmed)
-                    except json.JSONDecodeError:
-                        pass
                 return trimmed
             # input is already a dict/list, re-serialize it
             return json.dumps(input_value)
@@ -518,20 +513,17 @@ class ToolsAPIHandler:
     def _call_mouse_move(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Move an active drag contact; otherwise retain the legacy hover no-op."""
         try:
-            _normalized_point_arg(tool_input)
+            point = _normalized_point_arg(tool_input)
         except (TypeError, ValueError) as exc:
             return {"output": f"error: {exc}", "is_error": True}
-        if state.input.contact_active:
-            return self._execute_input(state, episode, "mouse_move", tool_input,
-                lambda: state.input.contact("move", _normalized_point_arg(tool_input)))
-        return self._call_noop_with_screenshot(state, episode)
+        return self._execute_input(state, episode, "mouse_move", tool_input,
+            lambda: state.input.contact("move", point))
 
     def _call_mouse_scroll(self, state: BridgeEpisodeState, tool_input: dict[str, Any], episode: Episode) -> dict[str, Any]:
         """Execute mouse_scroll as an approximate vertical swipe."""
-        try:
-            delta = int(tool_input.get("delta", 0))
-        except (TypeError, ValueError) as exc:
-            return {"output": f"error: invalid delta: {exc}", "is_error": True}
+        delta = tool_input.get("delta")
+        if isinstance(delta, bool) or not isinstance(delta, int):
+            return {"output": "error: delta must be an integer", "is_error": True}
         if delta == 0:
             return self._call_noop_with_screenshot(state, episode)
         magnitude = abs(delta)
@@ -692,7 +684,8 @@ class ToolsAPIHandler:
             return {"output": "error: keys must be an array", "is_error": True}
 
         # Handle meta+h -> home
-        normalized_keys = [str(k).strip().lower() for k in keys if str(k).strip()]
+        keys = [str(k).strip() for k in keys if str(k).strip()]
+        normalized_keys = [k.lower() for k in keys]
         if not normalized_keys:
             return {"output": "error: at least one key or modifier is required", "is_error": True}
         alias_map = {
@@ -710,7 +703,7 @@ class ToolsAPIHandler:
                 or (has_meta and non_modifiers != ["h"] and non_modifiers)
                 or any(k in native_keys or (len(k) == 1 and k.isascii()) for k in non_modifiers)):
             return self._execute_input(state, episode, "keyboard_tap", tool_input,
-                lambda: state.input.keypress(normalized_keys))
+                lambda: state.input.keypress([alias_map.get(k.lower(), k) for k in keys]))
 
         try:
             if has_meta and len(non_modifiers) == 0:
@@ -747,7 +740,10 @@ class ToolsAPIHandler:
         invoke: Callable[[], Awaitable[None]],
     ) -> dict[str, Any]:
         async def execute(env: Any) -> dict[str, Any]:
+            if tool_name == "mouse_move" and not state.input.contact_active:
+                return await _screenshot_result(env)
             started = time.monotonic()
+            had_contact = state.input.contact_active
             try:
                 try:
                     await invoke()
@@ -772,9 +768,13 @@ class ToolsAPIHandler:
                     "format": screenshot.get("format", "jpeg"),
                 }
                 return {"output": json.dumps(output), "is_error": False}
-            except asyncio.CancelledError:
-                if state.input.contact_active:
-                    await state.input.release()
+            except BaseException as exc:
+                if state.input.contact_active and (
+                    isinstance(exc, asyncio.CancelledError) or not had_contact
+                ):
+                    # Preserve the original failure. Cleanup can retry at release.
+                    with suppress(Exception):
+                        await state.input.release()
                 raise
         future = asyncio.run_coroutine_threadsafe(state.run_env(execute, episode=episode), state.owner_loop)
         return future_result(future, self.request_timeout_sec)
@@ -826,19 +826,7 @@ class ToolsAPIHandler:
         return future_result(future, self.request_timeout_sec)
 
     def _call_noop_with_screenshot(self, state: BridgeEpisodeState, episode: Episode) -> dict[str, Any]:
-        async def get_screenshot(env: Any) -> dict[str, Any]:
-            observation = await _maybe_await(env.get_observation())
-            screenshot = _encode_observation_screenshot(observation)
-            output_data = {
-                "action_output": "ok",
-                "data": screenshot["data"],
-                "width": screenshot["width"],
-                "height": screenshot["height"],
-                "format": screenshot.get("format", "jpeg"),
-            }
-            return {"output": json.dumps(output_data), "is_error": False}
-
-        future = asyncio.run_coroutine_threadsafe(state.run_env(get_screenshot, episode=episode), state.owner_loop)
+        future = asyncio.run_coroutine_threadsafe(state.run_env(_screenshot_result, episode=episode), state.owner_loop)
         return future_result(future, self.request_timeout_sec)
 
     def _send_json(self, handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
@@ -849,6 +837,19 @@ class ToolsAPIHandler:
         handler.send_header("Content-Length", str(len(data)))
         handler.end_headers()
         handler.wfile.write(data)
+
+
+async def _screenshot_result(env: Any) -> dict[str, Any]:
+    observation = await _maybe_await(env.get_observation())
+    screenshot = _encode_observation_screenshot(observation)
+    output_data = {
+        "action_output": "ok",
+        "data": screenshot["data"],
+        "width": screenshot["width"],
+        "height": screenshot["height"],
+        "format": screenshot.get("format", "jpeg"),
+    }
+    return {"output": json.dumps(output_data), "is_error": False}
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -1035,7 +1036,7 @@ def _swipe_timing_options(tool_input: dict[str, Any]) -> dict[str, int]:
 def _finite_float(value: Any, name: str) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{name} must be a number") from exc
     if math.isnan(parsed) or math.isinf(parsed):
         raise ValueError(f"{name} must be a finite number")

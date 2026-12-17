@@ -447,7 +447,7 @@ def _handler_for(bridge: BridgeServer):
                 if bridge.router.screen_target(task_id) != (state, episode):
                     raise StaleEpisodeError("screen target changed")
                 page = getattr(env, "page", None)
-                if requested_format.strip().lower() in {"jpeg", "jpg"} and callable(getattr(page, "screenshot", None)):
+                if requested_format.strip().lower() in {"jpeg", "jpg", "png"} and callable(getattr(page, "screenshot", None)):
                     # The environment's observation API already encodes a quality-80 JPEG.
                     image = await page.screenshot(type="png")
                     screenshot = encode_screenshot(image, mime_type="image/png")
@@ -615,7 +615,7 @@ def _handler_for(bridge: BridgeServer):
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 payload = json.loads(raw.decode("utf-8"))
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send_error(400, "bad_json", "invalid JSON body")
                 return None
             if not isinstance(payload, dict):

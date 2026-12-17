@@ -116,6 +116,16 @@ def encode_image_as_format(
     """Convert capture bytes to the requested provider format when possible."""
     current = _normalize_pixel_format(current_format) or _infer_pixel_format(payload)
     requested = _normalize_pixel_format(requested_format) or "jpeg"
+    if requested == "png" and current != "png":
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(payload)) as image:
+                encoded = io.BytesIO()
+                image.save(encoded, format="PNG")
+                return encoded.getvalue(), "png"
+        except OSError as exc:
+            raise ValueError("capture cannot be converted to PNG") from exc
     if requested != "jpeg" or current == "jpeg":
         return payload, current or requested
     if quality <= 0:

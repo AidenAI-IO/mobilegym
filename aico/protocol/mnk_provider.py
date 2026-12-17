@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import unicodedata
 from collections.abc import Callable
 from typing import Any
@@ -150,10 +149,9 @@ def _path(value: Any) -> list[tuple[float, float]]:
 def _coordinate(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise MNKRequestError(f"{name} must be a number")
-    number = float(value)
-    if not math.isfinite(number) or number < 0 or number > 1000:
+    if not 0 <= value <= 1000:
         raise MNKRequestError(f"{name} must be in range [0, 1000]")
-    return number
+    return float(value)
 
 
 def _button(value: Any) -> str:

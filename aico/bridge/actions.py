@@ -69,23 +69,25 @@ def _key_action(payload: dict[str, Any]) -> Action:
 
 
 def _point(payload: dict[str, Any]) -> list[float]:
+    if not isinstance(payload, dict):
+        raise ValueError("point must have x and y coordinates")
     point = payload.get("point", payload)
     try:
         return [float(point["x"]), float(point["y"])]
-    except (KeyError, TypeError, ValueError) as e:
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
         raise ValueError(f"Invalid point coordinates: {e}") from e
 
 
 def _motion_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    if "point1" in payload and "point2" in payload:
-        point1 = _point(payload["point1"])
-        point2 = _point(payload["point2"])
-    elif "start_x" in payload:
-        point1 = [float(payload["start_x"]), float(payload["start_y"])]
-        point2 = [float(payload["end_x"]), float(payload["end_y"])]
+    if "point1" in payload or "point2" in payload:
+        point1 = _point(payload.get("point1", {}))
+        point2 = _point(payload.get("point2", {}))
+    elif "start_x" in payload or "end_x" in payload:
+        point1 = _point({"x": payload.get("start_x"), "y": payload.get("start_y")})
+        point2 = _point({"x": payload.get("end_x"), "y": payload.get("end_y")})
     else:
-        point1 = _point(payload["start"])
-        point2 = _point(payload["end"])
+        point1 = _point(payload.get("start", {}))
+        point2 = _point(payload.get("end", {}))
     return {"point1": point1, "point2": point2, "duration": _duration_milliseconds(payload)}
 
 

@@ -41,6 +41,7 @@ _CONTACT = r"""async ({operation, point}) => {
     const move = async (contact, end, ms) => {
         const start = {x:contact.x, y:contact.y};
         for (let i=1; i<=10; i++) {
+            if (window.__AICO_CONTACT__ !== contact) return;
             contact.x = start.x + (end.x-start.x)*i/10;
             contact.y = start.y + (end.y-start.y)*i/10;
             dispatch(contact, 'move');
@@ -73,6 +74,7 @@ _CONTACT = r"""async ({operation, point}) => {
     await move(contact, position(point), 200);
     if (operation === 'drag_release') {
         await sleep(200);
+        if (window.__AICO_CONTACT__ !== contact) return;
         dispatch(contact, 'up');
         delete window.__AICO_CONTACT__;
     }
@@ -111,10 +113,10 @@ class SimulatorInput:
             if normalized in aliases:
                 chord.append(aliases[normalized])
             elif len(normalized) == 1 and normalized.isascii() and normalized.isprintable():
-                chord.append(normalized)
+                chord.append(key.strip())
             else:
                 raise ValueError(f"unsupported simulator keyboard key: {key!r}")
-        if sorted(chord) == ["Control", "v"]:
+        if sorted(key.lower() for key in chord) == ["control", "v"]:
             # The browser's native paste reads the host clipboard. On a phone,
             # keyboard paste reads the system clipboard that apps (including the
             # Aico App) write, which in MobileGym is __OS__.clipboard.

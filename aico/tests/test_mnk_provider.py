@@ -97,6 +97,7 @@ def test_mnk_tool_calls(payload, expected):
         {},
         {"operation": "unknown"},
         {"operation": "click", "click": {"x": -1, "y": 0}},
+        {"operation": "click", "click": {"x": 10**400, "y": 0}},
         {"operation": "click", "click": {"x": 1, "y": 2, "button": "side"}},
         {"operation": "click", "click": {"x": 1, "y": 2, "button": "right"}},
         {
