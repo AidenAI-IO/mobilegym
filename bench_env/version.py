@@ -75,14 +75,22 @@ def _git_text(*args: str) -> str | None:
     return None if out is None else out.decode("utf-8", errors="replace")
 
 
-def git_commit() -> str | None:
-    """Short commit of HEAD, or None outside a git checkout.
+def head_commit() -> str | None:
+    """Full commit SHA of HEAD, or None outside a git checkout."""
+    out = _git_text("rev-parse", "--verify", "HEAD^{commit}")
+    if out is None:
+        return None
+    return out.strip() or None
+
+
+def git_commit(commit: str = "HEAD") -> str | None:
+    """Short form of ``commit`` (HEAD by default), or None outside a git checkout.
 
     Recorded alongside the versions so a run made from an unreleased main can
     still be traced back to an exact tree. On a dirty tree this alone is not
     enough -- see ``tracked_diff()``.
     """
-    out = _git_text("rev-parse", "--short", "HEAD")
+    out = _git_text("rev-parse", "--short", commit)
     if out is None:
         return None
     return out.strip() or None
@@ -94,11 +102,18 @@ def git_commit() -> str | None:
 #: ``diff.mnemonicPrefix`` change the paths, ``diff.external`` and textconv
 #: replace the output wholesale -- any of which makes the patch unappliable and
 #: gives identical code a different ``git_diff_sha`` on two machines.
+#: ``diff.interHunkContext`` merges distant hunks, ``diff.orderFile`` reorders
+#: files, ``diff.indentHeuristic`` moves hunk boundaries,
+#: ``diff.suppressBlankEmpty`` drops the space on blank context lines and
+#: ``core.quotePath`` changes how non-ASCII paths are written; options without a
+#: command-line flag are pinned through ``-c``.
 #: ``--binary`` is what lets a dirty image or font survive the round trip;
 #: without it the patch just says "Binary files differ".
-_DIFF_ARGS = (
-    "diff",
-    "HEAD",
+_DIFF_CONFIG = (
+    "-c", "diff.suppressBlankEmpty=false",
+    "-c", "core.quotePath=true",
+)
+_DIFF_OPTIONS = (
     "--binary",
     "--full-index",
     "--no-color",
@@ -107,13 +122,17 @@ _DIFF_ARGS = (
     "--no-renames",
     "--diff-algorithm=myers",
     "--unified=3",
+    "--inter-hunk-context=0",
+    "--indent-heuristic",
+    "-O/dev/null",
+    "--no-relative",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )
 
 
-def tracked_diff() -> bytes | None:
-    """Patch of tracked changes against HEAD, staged and unstaged both.
+def tracked_diff(commit: str = "HEAD") -> bytes | None:
+    """Patch of tracked changes against ``commit``, staged and unstaged both.
 
     This is the code that actually ran but is not in any commit. ``git_commit``
     alone describes a dirty run inaccurately -- it names a tree that is not the
@@ -127,7 +146,7 @@ def tracked_diff() -> bytes | None:
     the residual case where an untracked file *is* load-bearing (a new task
     module, say) without crying wolf on every stray directory.
     """
-    return _git(*_DIFF_ARGS)
+    return _git(*_DIFF_CONFIG, "diff", commit, *_DIFF_OPTIONS, "--")
 
 
 def diff_sha(diff: bytes | None) -> str | None:
@@ -169,17 +188,22 @@ def run_provenance() -> tuple[dict[str, object], bytes | None]:
     ``git_diff_sha`` and the saved ``uncommitted.patch`` cannot disagree with
     each other if the tree is edited while a run is starting.
 
+    HEAD is resolved once, before anything else, and both the patch and
+    ``git_commit`` refer to that commit, so a commit landing while the run
+    starts cannot pair a patch with a different commit.
+
     ``git_dirty`` is True when tracked files differ from HEAD and None when
     that cannot be determined. A dirty run is not reproducible from any
     published version, so it must not go on a leaderboard.
     """
-    diff = tracked_diff()
+    commit = head_commit()
+    diff = None if commit is None else tracked_diff(commit)
     info: dict[str, object] = {
         "harness_version": HARNESS_VERSION,
         "taskset_version": TASKSET_VERSION,
         "sim_version": SIM_VERSION,
         "data_version": DATA_VERSION,
-        "git_commit": git_commit(),
+        "git_commit": None if commit is None else git_commit(commit),
         "git_dirty": None if diff is None else bool(diff),
         "git_diff_sha": diff_sha(diff),
         "untracked_code_count": untracked_code_count(),

@@ -129,3 +129,61 @@ def test_reused_run_dir_does_not_keep_a_stale_patch(repo: Path, tmp_path: Path) 
     meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
     assert meta["git_dirty"] is False
     assert not patch.exists()
+
+
+def test_diff_sha_ignores_hunk_layout_config(repo: Path) -> None:
+    # Two changes far apart in one file stay separate hunks only when the
+    # formatting options that can merge, reorder or re-quote them are pinned.
+    lines = [f"line {i}\n" for i in range(200)]
+    (repo / "long.txt").write_text("".join(lines), encoding="utf-8")
+    (repo / "zz_first.txt").write_text("a\n\nb\n", encoding="utf-8")
+    (repo / "名字.txt").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "more files")
+    lines[10], lines[150] = "changed 10\n", "changed 150\n"
+    (repo / "long.txt").write_text("".join(lines), encoding="utf-8")
+    (repo / "zz_first.txt").write_text("a\n\nb changed\n", encoding="utf-8")
+    (repo / "名字.txt").write_text("y\n", encoding="utf-8")
+
+    baseline = version.run_provenance()[0]["git_diff_sha"]
+    order_file = repo / ".git" / "diff-order"
+    order_file.write_text("zz_first.txt\n", encoding="utf-8")
+    for key, value in (
+        ("diff.interHunkContext", "100"),
+        ("diff.orderFile", str(order_file)),
+        ("diff.suppressBlankEmpty", "true"),
+        ("diff.indentHeuristic", "false"),
+        ("core.quotePath", "false"),
+    ):
+        _git(repo, "config", key, value)
+    assert version.run_provenance()[0]["git_diff_sha"] == baseline
+
+
+def test_patch_and_commit_describe_the_same_tree(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A commit landing while provenance is collected must not pair a patch
+    # taken against one commit with metadata naming another.
+    original_head = _git(repo, "rev-parse", "HEAD").strip()
+    _dirty(repo)
+    expected = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
+    real_git = version._git
+    committed = False
+
+    def git_then_commit(*args: str) -> bytes | None:
+        nonlocal committed
+        out = real_git(*args)
+        if not committed:
+            committed = True
+            _git(repo, "commit", "-qam", "landed during the run")
+        return out
+
+    monkeypatch.setattr(version, "_git", git_then_commit)
+    info, diff = version.run_provenance()
+
+    assert original_head.startswith(str(info["git_commit"]))
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "checkout", "-q", original_head], check=True)
+    patch = tmp_path / "uncommitted.patch"
+    patch.write_bytes(diff or b"")
+    subprocess.run(["git", "-C", str(clone), "apply", str(patch)], check=True)
+    assert {p.name: p.read_bytes() for p in clone.iterdir() if p.is_file()} == expected
