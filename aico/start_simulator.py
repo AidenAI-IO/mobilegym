@@ -17,6 +17,7 @@ import logging
 import os
 import signal
 import sys
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +49,12 @@ async def create_mobilegym_env(env_url: str, headless: bool) -> MobileGymEnv:
         physical_size=(1080, 2400),
         device_scale_factor=3,
     )
-    await env.start()
-    await env.reset(app_ids=[])
+    try:
+        await env.start()
+        await env.reset(app_ids=[])
+    except BaseException:
+        await env.close()
+        raise
     return env
 
 
@@ -74,10 +79,15 @@ async def create_mobilegym_env_pool(
         delay_after_action=DELAY_AFTER_ACTION_SEC,
         verbose=True,
     )
-    await pool.__aenter__()
-    envs = list(pool.envs)
-    for env in envs:
-        await env.reset(app_ids=[])
+    try:
+        await pool.__aenter__()
+        envs = list(pool.envs)
+        for env in envs:
+            await env.reset(app_ids=[])
+    except BaseException:
+        # EnvPool can acquire browsers before __aenter__ completes.
+        await pool.__aexit__(*sys.exc_info())
+        raise
     return pool, envs
 
 
@@ -100,8 +110,19 @@ async def run_simulator(args: argparse.Namespace) -> int:
         isolation=args.env_isolation,
         num_browsers=args.env_browsers,
     )
-    print(f"MobileGym environment(s) created: {len(envs)}", flush=True)
+    async with AsyncExitStack() as cleanup:
+        if env_pool is not None:
+            cleanup.push_async_exit(env_pool)
+        else:
+            for env in envs:
+                cleanup.push_async_callback(env.close)
+        print(f"MobileGym environment(s) created: {len(envs)}", flush=True)
+        await _serve_bridge(args, envs)
+    print("MobileGym environment(s) stopped", flush=True)
+    return 0
 
+
+async def _serve_bridge(args: argparse.Namespace, envs: list[MobileGymEnv]) -> None:
     owner_loop = asyncio.get_running_loop()
     bridge_states = [BridgeEpisodeState(env, owner_loop) for env in envs]
     bridge_state: BridgeEpisodeState | BridgeTaskRouter = (
@@ -115,39 +136,31 @@ async def run_simulator(args: argparse.Namespace) -> int:
         request_timeout_sec=args.bridge_request_timeout_sec,
         default_aico_app=args.default_aico_app,
     )
-    bridge_url = bridge.start()
-    print(f"Bridge server started at {bridge_url}", flush=True)
-
-    if args.bridge_url_file:
-        url_file = Path(args.bridge_url_file)
-        url_file.parent.mkdir(parents=True, exist_ok=True)
-        url_file.write_text(bridge_url)
-        print(f"Bridge URL written to {args.bridge_url_file}", flush=True)
-
-    print(f"MobileGym bridge ready: {bridge_url} (health: {bridge_url}/health)", flush=True)
-
-    stop_event = asyncio.Event()
-
-    def request_stop(*_: Any) -> None:
-        print("Received shutdown signal, stopping...", flush=True)
-        owner_loop.call_soon_threadsafe(stop_event.set)
-
-    signal.signal(signal.SIGINT, request_stop)
-    signal.signal(signal.SIGTERM, request_stop)
-
     try:
+        bridge_url = bridge.start()
+        print(f"Bridge server started at {bridge_url}", flush=True)
+
+        if args.bridge_url_file:
+            url_file = Path(args.bridge_url_file)
+            url_file.parent.mkdir(parents=True, exist_ok=True)
+            url_file.write_text(bridge_url)
+            print(f"Bridge URL written to {args.bridge_url_file}", flush=True)
+
+        print(f"MobileGym bridge ready: {bridge_url} (health: {bridge_url}/health)", flush=True)
+
+        stop_event = asyncio.Event()
+
+        def request_stop(*_: Any) -> None:
+            print("Received shutdown signal, stopping...", flush=True)
+            owner_loop.call_soon_threadsafe(stop_event.set)
+
+        signal.signal(signal.SIGINT, request_stop)
+        signal.signal(signal.SIGTERM, request_stop)
+
         await stop_event.wait()
     finally:
         bridge.stop()
         print("Bridge stopped", flush=True)
-        if env_pool is not None:
-            await env_pool.__aexit__(None, None, None)
-        else:
-            for env in envs:
-                await env.close()
-        print("MobileGym environment(s) stopped", flush=True)
-
-    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:

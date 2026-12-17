@@ -1,4 +1,7 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from aico import start_simulator
 
@@ -85,3 +88,35 @@ def test_bridge_request_timeout_default_covers_mobilegym_reset_retries():
     args = start_simulator.build_parser().parse_args([])
 
     assert args.bridge_request_timeout_sec >= 180
+
+
+@pytest.mark.parametrize("failure", ["first_reset", "pool_enter", "pool_reset", "bind", "url_file"])
+async def test_startup_failure_releases_acquired_resources(monkeypatch, tmp_path, failure):
+    env = AsyncMock()
+    pool = AsyncMock(envs=[env])
+    bridge = Mock()
+    monkeypatch.setattr(start_simulator, "MobileGymEnv", lambda **kwargs: env)
+    monkeypatch.setattr(start_simulator, "EnvPool", lambda **kwargs: pool)
+    monkeypatch.setattr(start_simulator, "BridgeServer", lambda *args, **kwargs: bridge)
+
+    args = start_simulator.build_parser().parse_args([])
+    args.parallel_envs = 2 if failure.startswith("pool") else 1
+    if failure == "pool_enter":
+        pool.__aenter__.side_effect = OSError("pool unavailable")
+    elif failure in {"first_reset", "pool_reset"}:
+        env.reset.side_effect = OSError("reset failed")
+    elif failure == "bind":
+        bridge.start.side_effect = OSError("port unavailable")
+    else:
+        bridge.start.return_value = "http://localhost"
+        args.bridge_url_file = tmp_path  # Writing a file over a directory fails.
+
+    with pytest.raises(OSError):
+        await start_simulator.run_simulator(args)
+
+    if args.parallel_envs == 2:
+        pool.__aexit__.assert_awaited_once()
+    else:
+        env.close.assert_awaited_once()
+    if failure in {"bind", "url_file"}:
+        bridge.stop.assert_called_once()

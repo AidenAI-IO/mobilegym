@@ -177,10 +177,11 @@ class BridgeServer:
     def stop(self) -> None:
         if self._httpd is None:
             return
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        if self._thread is not None:
+        # shutdown() blocks forever if serve_forever() never started.
+        if self._thread is not None and self._thread.is_alive():
+            self._httpd.shutdown()
             self._thread.join(timeout=2)
+        self._httpd.server_close()
         self._httpd = None
         self._thread = None
 
