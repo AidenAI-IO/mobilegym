@@ -198,3 +198,42 @@ async def test_keyboard_paste_uses_only_the_owned_phone_clipboard(api):
         assert r.status_code == 204
         page.keyboard.insert_text.assert_awaited_once_with("café")
     page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_os_operations_validate_before_mutation_and_use_phone_token(api):
+    c, pool = api
+    a, auth = await allocate(c)
+    _, other = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    create = {"type": "calendar_create", "title": "Meeting", "start_ts": 10, "end_ts": 20}
+    assert (await c.post(a + "/os", headers=other, json=create)).status_code == 404
+    for invalid in (
+        {**create, "end_ts": 9},
+        {"type": "contacts_query", "limit": 0},
+        {"type": "open_app", "url": "file:///etc/hosts"},
+        {"type": "open_app", "app": "Clock", "url": "tel:123"},
+        {"type": "notification_send", "title": "Hi", "script": "unexpected"},
+    ):
+        assert (await c.post(a + "/os", headers=auth, json=invalid)).status_code == 422
+    env.page.evaluate.assert_not_awaited()
+    env.page.evaluate.side_effect = [[{"id": "existing"}], None]
+    result = await c.post(a + "/os", headers=auth, json=create)
+    event, previous = env.page.evaluate.await_args.args[1]
+    assert previous == {"id": "existing"}
+    assert event["id"] == result.json()["data"]["event_id"]
+    assert event["startTs"] == 10 and event["endTs"] == 20
+
+
+@pytest.mark.asyncio
+async def test_contact_validation_and_sequence_conflicts(api):
+    c, pool = api
+    a, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    start = {"type": "drag_start", "point": [1, 2]}
+    for invalid in (start, {**start, "activation": [1001, 2]}, {"type": "cancel", "point": [1, 2]}):
+        assert (await c.post(a + "/input", headers=auth, json=invalid)).status_code == 422
+    env.page.evaluate.assert_not_awaited()
+    env.page.evaluate.side_effect = [False, True]
+    assert (await c.post(a + "/input", headers=auth, json={"type": "move", "point": [1, 2]})).status_code == 409
+    assert (await c.post(a + "/input", headers=auth, json={**start, "activation": [201, 2]})).status_code == 204

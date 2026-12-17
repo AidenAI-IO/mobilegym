@@ -23,9 +23,10 @@ COPY bench_env/requirements.txt bench_env/
 COPY service/requirements.txt service/
 RUN python -m pip install --no-cache-dir 'playwright==1.66.0' -r service/requirements.txt
 ARG DEBIAN_MIRROR
-RUN if [ -n "$DEBIAN_MIRROR" ]; then \
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+    && if [ -n "$DEBIAN_MIRROR" ]; then \
         sed -i "s#http://deb.debian.org#https://$DEBIAN_MIRROR#g" /etc/apt/sources.list.d/debian.sources; \
-    fi && apt-get -o Acquire::Retries=5 update && apt-get install -y --no-install-recommends libatomic1 \
+    fi && apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && python -m playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 RUN python -m playwright install --only-shell chromium && useradd --create-home pwuser

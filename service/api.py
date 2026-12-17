@@ -15,9 +15,10 @@ from playwright.async_api import Error as PlaywrightError, TimeoutError as Playw
 
 from bench_env.env import MobileGymEnv
 from .models import (
-    Clipboard, CreatedSession, KeyboardText, KeyPress, Lease, OpenApp, PhoneAction,
-    PhoneInput, Reset, SessionInfo, StatePatch, to_action,
+    CancelContact, Clipboard, Contact, CreatedSession, KeyboardText, KeyPress, Lease, OpenApp, PhoneAction,
+    PhoneInput, Reset, SessionInfo, StartContact, StatePatch, to_action,
 )
+from .operations import Operation, operate
 from .sessions import Session, Sessions
 
 
@@ -126,6 +127,10 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
         )
         return Response(status_code=204)
 
+    @app.post(path + "/os")
+    async def os_operation(phone: Phone, body: Operation):
+        return await operate(phone.env, body)
+
     @app.get(path + "/clipboard")
     async def clipboard(phone: Phone) -> Clipboard:
         text = await phone.env.page.evaluate("() => window.__OS__.clipboard.getText() ?? ''")
@@ -139,7 +144,16 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
     @app.post(path + "/input", status_code=204)
     async def send_input(phone: Phone, body: PhoneInput):
         page = phone.env.page
-        if isinstance(body, KeyboardText):
+        if isinstance(body, (StartContact, Contact, CancelContact)):
+            accepted = await page.evaluate(
+                """({type, point, activation}) => {
+                    const css = p => p && ({x: innerWidth*p[0]/1000, y: innerHeight*p[1]/1000});
+                    return window.__SIM_INPUT__.contact(type, css(point), css(activation));
+                }""", body.model_dump(),
+            )
+            if not accepted:
+                raise HTTPException(409, "Invalid drag sequence")
+        elif isinstance(body, KeyboardText):
             await page.keyboard.type(body.text)
         elif isinstance(body, KeyPress):
             # Paste from this virtual phone, never from the browser host.

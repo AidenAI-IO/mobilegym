@@ -101,7 +101,24 @@ class DismissPanel(RequestBody):
     type: Literal["dismiss_panel"]
 
 
-PhoneInput = Annotated[KeyboardText | KeyPress | DismissPanel, Field(discriminator="type")]
+class StartContact(RequestBody):
+    type: Literal["drag_start"]
+    point: Point
+    activation: Point
+
+
+class Contact(RequestBody):
+    type: Literal["move", "drag_release"]
+    point: Point
+
+
+class CancelContact(RequestBody):
+    type: Literal["cancel"]
+
+
+PhoneInput = Annotated[
+    KeyboardText | KeyPress | DismissPanel | StartContact | Contact | CancelContact, Field(discriminator="type")
+]
 
 
 class SystemKey(RequestBody):

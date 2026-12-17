@@ -104,7 +104,8 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | POST /reset | Reset and preload optional `app_ids`, then return 204 |
 | GET /screenshot | Return the current screen as JPEG |
 | POST /actions | Apply one action and return its resulting JPEG in the same response |
-| POST /input | Send keyboard input or dismiss the open shade or soft keyboard and return 204 |
+| POST /input | Send keyboard input, dismiss a panel or advance a drag and return 204 |
+| POST /os | Use a typed operation on the simulated OS and return JSON |
 | GET /clipboard | Read the phone clipboard as a JSON object with a `text` field |
 | PUT /clipboard | Set the phone clipboard from `{"text":"café"}` and return 204 |
 | GET /state | Read structured simulator state |
@@ -137,6 +138,36 @@ accepts one key and optional Control, Shift and Alt modifiers.
 `{"type":"dismiss_panel"}` closes the shade or hides the soft keyboard.
 Use `GET /screenshot` when you need a frame after input. The session token
 is required for input and clipboard operations.
+
+## Drag across requests
+
+Send each step to `POST /input`. The phone holds the initial point for 500 ms
+and moves to the activation point over 400 ms. Further moves keep the original
+target. Release holds for 200 ms after reaching the destination.
+
+```jsonl
+{"type":"drag_start","point":[250,400],"activation":[450,400]}
+{"type":"move","point":[500,420]}
+{"type":"drag_release","point":[600,500]}
+```
+
+Use `{"type":"cancel"}` to abort. Invalid sequences return 409. Reset
+discards the previous page and its active contact.
+
+## Use OS services
+
+Send a single JSON object to `POST /os` with the phone token. For example,
+`{"type":"contacts_create","name":"Sam"}` returns a contact ID under
+`data.contact_id`. Query with `{"type":"contacts_query","query":"Sam"}`.
+Use `contacts_update` with the ID to change selected fields.
+
+Calendar create, query and delete operations use Unix milliseconds for input
+times. Queries return RFC 3339 times in the simulated browser time zone.
+`clock` returns the simulated Unix time in milliseconds. `notification_send`
+delivers immediately. Clients own any scheduling. `open_app` accepts a name
+or one HTTP, HTTPS, tel, mailto or SMS URL. Telephone URLs open the dial pad
+without placing a call. Inspect the returned `error` for missing records or
+unavailable applications. See OpenAPI for request fields.
 
 ## Seed a phone
 
