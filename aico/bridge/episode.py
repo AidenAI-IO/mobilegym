@@ -201,7 +201,8 @@ class BridgeEpisodeState:
                 route.check()
             await self._await_pending_restart()
             await self.clear_episode()
-            if route is not None and not route.initialized:
+            if route is not None and (not route.initialized or not await self.input.can_resume()):
+                route.initialized = False
                 await self._reset_locked([])
                 route.initialized = True
             self._publish(episode_id)
@@ -239,6 +240,7 @@ class BridgeEpisodeState:
                 raise BridgeEpisodeError("environment does not support reset")
             try:
                 await self._run_reset(reset, app_ids=app_ids)
+                self.input = SimulatorInput(self.env)
                 return
             except (asyncio.TimeoutError, TimeoutError) as exc:
                 restarted = await self._restart_env_after_timeout(exc)

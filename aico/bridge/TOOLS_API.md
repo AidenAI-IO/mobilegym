@@ -107,7 +107,8 @@ curl -X POST http://localhost:8888/api/release \
 
 Only `/api/setup` and `/episode/start` reserve an environment. The first
 `/episode/start` on a new reservation resets the environment. Starting another
-episode on an initialized reservation preserves that task's simulator data.
+episode on an initialized reservation preserves that task's simulator data
+when the page is healthy. A crashed page requires a fresh reset.
 
 Setup invalidates the previous episode before reset. The new episode becomes
 active after reset, initial state, foreground app and Phone Bridge setup all

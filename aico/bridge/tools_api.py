@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from aico.protocol.mnk_provider import MAX_SWIPE_HOLD_MS, MAX_SWIPE_STEPS
+from bench_env.env.mobile_gym import MobileGymEnv
 
 from .actions import action_to_dict, build_action
 from .episode import (
@@ -755,13 +756,18 @@ class ToolsAPIHandler:
                         error=str(exc), episode_id=episode,
                     )
                     return {"output": str(exc), "is_error": True}
-                screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
-                state.log_action(
+                entry = state.log_action(
                     tool_name=tool_name, tool_input=tool_input,
                     mobilegym_action={"type": "input"},
                     duration_ms=int((time.monotonic() - started) * 1000),
-                    error=None, episode_id=episode, screenshot=screenshot,
+                    error=None, episode_id=episode,
                 )
+                try:
+                    screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
+                except BaseException as exc:
+                    entry["error"] = f"screenshot failed: {str(exc) or type(exc).__name__}"
+                    raise
+                entry["screenshot"] = screenshot
                 output = {
                     "action_output": "ok", "data": screenshot["data"],
                     "width": screenshot["width"], "height": screenshot["height"],
@@ -825,19 +831,30 @@ async def step_and_log(
 ) -> dict[str, Any]:
     """Record a completed step even if its post-action capture fails."""
     started = time.monotonic()
-    result = await _maybe_await(env.step(action))
-    duration_ms = int((time.monotonic() - started) * 1000)
-    entry = state.log_action(
-        tool_name=tool_name, tool_input=tool_input, mobilegym_action=action_to_dict(action),
-        duration_ms=duration_ms, error=None, episode_id=episode,
-    )
+    entry = None
+
+    def completed() -> None:
+        nonlocal entry
+        entry = state.log_action(
+            tool_name=tool_name, tool_input=tool_input, mobilegym_action=action_to_dict(action),
+            duration_ms=int((time.monotonic() - started) * 1000), error=None, episode_id=episode,
+        )
+
     try:
+        if isinstance(env, MobileGymEnv):
+            result = await env.step(action, on_action_complete=completed)
+        else:
+            result = await _maybe_await(env.step(action))
+            completed()
+        if entry is None:
+            raise RuntimeError("environment did not execute the action")
         observation = _observation_value(result, "observation")
         if observation is None:
             observation = await _maybe_await(env.get_observation())
         entry["screenshot"] = _encode_observation_screenshot(observation)
     except BaseException as exc:
-        entry["error"] = f"screenshot failed: {exc or type(exc).__name__}"
+        if entry is not None:
+            entry["error"] = f"screenshot failed: {str(exc) or type(exc).__name__}"
         raise
     return entry
 

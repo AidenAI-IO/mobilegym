@@ -1355,6 +1355,7 @@ def test_failed_drag_observation_cancels_new_contact():
         })
         assert status == 500 and "capture failed" in body["error"]["message"]
         assert operations == ["drag_start", "cancel"]
+        assert "capture failed" in bridge.state.action_log[-1]["error"]
         assert not bridge.state.input.contact_active
 
 
@@ -1377,7 +1378,8 @@ def test_episode_start_resets_new_reservation_but_preserves_current_task_state()
         assert post("b", "/state")[1]["data"] == {}
 
 
-def test_drag_cleanup_retries_after_failure_and_tolerates_a_dead_page():
+@pytest.mark.parametrize("path", ["/episode/start", "/api/setup"])
+def test_drag_cleanup_retries_after_failure_and_tolerates_a_dead_page(path):
     with RunningBridge() as bridge:
         attempts = []
 
@@ -1396,7 +1398,10 @@ def test_drag_cleanup_retries_after_failure_and_tolerates_a_dead_page():
         })
         assert status == 500 and "drag interrupted" in body["error"]
         assert bridge.state.input.contact_active
-        assert request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "next"})[0] == 200
+        assert request_json(bridge.base_url, "POST", path, {"episode_id": "next"})[0] == 200
+        assert bridge.env.reset_calls == 2
+        assert start_episode(bridge, "next")[0] == 200
+        assert bridge.env.reset_calls == 2
         assert attempts == ["drag_start", "cancel", "cancel"]
         assert not bridge.state.input.contact_active
         assert bridge.state.active_episode_id == "next"
@@ -1426,3 +1431,25 @@ def test_completed_action_is_logged_when_capture_fails(path, payload):
         assert entry["episode_id"] == "ep1"
         assert entry["screenshot"] is None
         assert "no screenshot" in entry["error"]
+
+
+def test_mobilegym_step_records_dispatch_before_internal_capture(monkeypatch):
+    from unittest.mock import AsyncMock
+    from bench_env.env.mobile_gym import MobileGymEnv
+
+    with RunningBridge() as bridge:
+        assert start_episode(bridge)[0] == 200
+        env = MobileGymEnv(url="http://localhost", delay_after_action=0, verbose=False)
+        monkeypatch.setattr(env, "_tap", AsyncMock())
+        monkeypatch.setattr(env, "_get_observation", AsyncMock(side_effect=RuntimeError("capture failed")))
+        bridge.state.env = env
+        payload = {"episode_id": "ep1", "x": 10, "y": 20}
+        assert request_json(bridge.base_url, "POST", "/tap", payload)[0] == 500
+        env._tap.assert_awaited_once()
+
+        env._tap.side_effect = RuntimeError("dispatch failed")
+        assert request_json(bridge.base_url, "POST", "/tap", payload)[0] == 500
+        entry, = bridge.state.action_log
+        assert entry["action_id"] == "ep1:0001"
+        assert "capture failed" in entry["error"]
+        assert entry["screenshot"] is None

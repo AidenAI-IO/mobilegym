@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import suppress
 from typing import Any
 
-from bench_env.env.mobile_gym import _is_page_crash
+from bench_env.env.mobile_gym import MobileGymEnv, _is_page_crash
 
 # Like Android's `cmd statusbar collapse`: close an open shade, otherwise hide the
 # soft keyboard. A swipe would start on keyboard keys and type a character.
@@ -88,6 +88,22 @@ class SimulatorInput:
     def __init__(self, env: Any):
         self.env = env
         self.contact_active = False
+        self.page_lost = False
+
+    async def can_resume(self) -> bool:
+        if self.page_lost:
+            return False
+        if isinstance(self.env, MobileGymEnv):
+            # is_closed() alone misses crashed renderers. Probe the page
+            # before preserving a task's state without a fresh reset.
+            try:
+                await self.page.evaluate("() => true")
+            except Exception as exc:
+                if not _is_page_crash(exc):
+                    raise
+                self.page_lost = True
+                return False
+        return True
 
     @property
     def page(self) -> Any:
@@ -156,4 +172,5 @@ class SimulatorInput:
             # A destroyed page has no surviving contact. Let reset rebuild it.
             if not _is_page_crash(exc):
                 raise
+            self.page_lost = True
         self.contact_active = False

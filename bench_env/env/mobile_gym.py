@@ -12,7 +12,7 @@ import logging
 import random
 import time
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 from playwright.async_api import (
     async_playwright,
@@ -887,8 +887,10 @@ class MobileGymEnv(BaseMobileEnv):
                 await asyncio.sleep(min(0.5 + attempt * 1.0, max(0.0, deadline - time.monotonic())))
                 logger.info(f"{self._log_prefix}[page#{self._page_seq}] reset retry: goto only (skipping resetState)")
 
-    async def step(self, action: Action) -> StepResult:
-        """Execute action and return result."""
+    async def step(
+        self, action: Action, *, on_action_complete: Callable[[], None] | None = None,
+    ) -> StepResult:
+        """Notify the caller after dispatch, before delay or observation can fail."""
         self._step_count += 1
         sw = self.stopwatch
 
@@ -897,6 +899,8 @@ class MobileGymEnv(BaseMobileEnv):
         if handler:
             with sw.phase("action"):
                 result = await handler.execute(action)
+            if on_action_complete is not None:
+                on_action_complete()
             if result is not None:
                 # Control action - return immediately without delay
                 return result
