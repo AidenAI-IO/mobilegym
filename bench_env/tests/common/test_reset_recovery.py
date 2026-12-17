@@ -77,3 +77,40 @@ async def test_reset_does_not_restart_after_a_navigation_timeout() -> None:
         await env.reset(app_ids=[], timeout_ms=1000)
 
     assert env.restart_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connected", [False, True])
+async def test_reset_reuses_only_connected_browsers(monkeypatch, connected):
+    from unittest.mock import AsyncMock, Mock
+
+    from bench_env.env import mobile_gym
+
+    env = MobileGymEnv(url="http://localhost", verbose=False)
+    browser = AsyncMock()
+    browser.is_connected = Mock(return_value=connected)
+    env._browser = browser
+    env._page = AsyncMock()
+    env._page.goto.side_effect = RuntimeError("Target page, context or browser has been closed")
+    driver = env._pw = AsyncMock()
+    launcher = AsyncMock()
+    monkeypatch.setattr(mobile_gym, "async_playwright", lambda: launcher)
+    monkeypatch.setattr(env, "setup_context_routes", AsyncMock())
+    monkeypatch.setattr(env, "_attach_page_listeners", Mock())
+    ready = AsyncMock()
+    monkeypatch.setattr(env, "_wait_ready", ready)
+
+    await env.reset(app_ids=[])
+
+    if connected:
+        launcher.start.assert_not_awaited()
+        driver.stop.assert_not_awaited()
+    else:
+        driver.stop.assert_awaited_once()
+        browser.new_context.assert_not_awaited()
+        browser = launcher.start.return_value.chromium.launch.return_value
+    browser.new_context.assert_awaited_once()
+    env.page.goto.assert_awaited_once()
+    ready.assert_awaited_once()
+    await env.close()
+    browser.close.assert_awaited_once()

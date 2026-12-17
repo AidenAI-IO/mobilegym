@@ -689,7 +689,7 @@ class MobileGymEnv(BaseMobileEnv):
     async def restart(self) -> "MobileGymEnv":
         """Rebuild context + page on the existing browser for a clean slate.
 
-        Only closes page and context (if owned). The browser process stays
+        If disconnected, start a new standalone browser. Otherwise it stays
         alive, keeping the cost to tens of milliseconds instead of 1-2 s.
         For shared-context (pages isolation), the env upgrades to owning
         its own context on the shared browser.
@@ -714,17 +714,22 @@ class MobileGymEnv(BaseMobileEnv):
 
         self._page = self._context = None
 
-        if browser:
+        if browser and browser.is_connected():
             # Reuse existing browser — create fresh context + page
             self._shared_browser = browser
             self._shared_context = None
-            self._owns_browser = False
+            # Keep ownership of a standalone browser so close() still closes it.
             self._owns_context = True
             await self.start()
             _log_env_debug(self, "restart: new context + page on existing browser")
             return self
         else:
-            # No browser to reuse — full standalone start
+            # A pooled browser belongs to the pool. Only a standalone env
+            # has a Playwright driver of its own to retire before relaunch.
+            if self._pw is not None:
+                await self._pw.stop()
+                self._pw = None
+            self._browser = None
             self._shared_browser = None
             self._shared_context = None
             self._owns_browser = True
@@ -795,7 +800,7 @@ class MobileGymEnv(BaseMobileEnv):
         correct simulator URL regardless of where the page drifted during
         an episode. goto() creates a new document (clearing JS heap and
         ES module cache) while keeping the HTTP cache warm — no 502 risk.
-        restart() (new context) is intentionally not used: it discards the
+        Routine retries avoid restart() (new context) because it discards the
         HTTP cache, triggering a cold-context Chromium 502 race on static
         assets when all workers restart simultaneously.
 
