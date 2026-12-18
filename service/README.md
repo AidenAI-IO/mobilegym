@@ -6,12 +6,23 @@ key authorizes allocation and a session token controls one phone.
 
 ## Browser page pool
 
-By default the service accepts eight simultaneous phones, with up to four
+By default the service accepts eight simultaneous phones, with up to five
 tabs sharing one Chromium browser and browser context. Browsers start on
-demand. The first four concurrent leases use one browser and the fifth starts
-a second. Each lease gets a new tab. Closing a phone releases its tab and
+demand. With `MOBILEGYM_CAPACITY=10`, ten leases fill two browsers with five
+tabs each. Each lease gets a new tab. Closing a phone releases its tab and
 closing the last tab in a group stops that browser and its Playwright driver.
 A released or expired token cannot access the next phone.
+
+The service limits startup and reset to two simultaneous page loads by
+default. Other phones can still take actions and capture frames during a
+load. A reset immediately after allocation preloads the requested apps on
+the fresh page. A lost page still triggers browser recovery. Later resets
+clear state and reload the simulator.
+
+Startup and reset allow 90 seconds for load admission, then up to 75 seconds
+for browser work. A queue timeout returns HTTP 503 with `Retry-After` and
+leaves an existing phone intact. Allow 185 seconds for the HTTP request to
+include possible cleanup and network latency.
 
 The simulator uses a separate storage namespace for each tab, including its
 app state and IndexedDB file system. The service forces `storageIsolation=tab`
@@ -100,7 +111,7 @@ import requests
 base = "http://127.0.0.1:9090/v1/sessions"
 key = os.environ["MOBILEGYM_API_KEY"]
 created = requests.post(base, headers={"Authorization": f"Bearer {key}"},
-                        json={"ttl_sec": 120}, timeout=95)
+                        json={"ttl_sec": 120}, timeout=185)
 created.raise_for_status()
 session = created.json()
 phone = f"{base}/{session['id']}"
@@ -132,8 +143,8 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | POST /renew | Set a new lifetime from now using the creation body |
 | DELETE | Revoke access immediately. Return 204 once closed or 202 if cleanup continues after 15 seconds |
 | POST /reset | Reset and preload optional `app_ids`, then return 204 |
-| GET /screenshot | Return the current screen as JPEG |
-| POST /actions | Apply one action and return its resulting JPEG in the same response |
+| GET /screenshot | Return JPEG by default or PNG with `format=png` |
+| POST /actions | Apply one action and return its resulting JPEG, or 204 without a screenshot with `capture=false` |
 | POST /input | Send keyboard input, dismiss a panel or advance a drag and return 204 |
 | POST /os | Use a typed operation on the simulated OS and return JSON |
 | GET /clipboard | Read the phone clipboard as a JSON object with a `text` field |
@@ -152,7 +163,9 @@ Coordinates are normalized to 0–1000 on each axis. Durations are in
 milliseconds. Use `{"type":"CLICK","point":[500,250]}` for a tap or
 `{"type":"SWIPE","point1":[500,800],"point2":[500,200],"duration":400}`
 for a swipe. The schema also covers typing, navigation and app launches.
-An action includes the simulator's normal settling delay and capture.
+An action includes the simulator's normal settling delay. Clients that take
+their own screenshots can use `POST /actions?capture=false` to skip the
+post-action capture while preserving the same delay.
 `Server-Timing` reports server processing through response preparation in
 milliseconds. Record client elapsed time separately for transport comparisons.
 
@@ -206,11 +219,19 @@ times. Queries return RFC 3339 times in the simulated browser time zone.
 delivers immediately. Clients own any scheduling. `open_app` accepts a name
 or one HTTP, HTTPS, tel, mailto or SMS URL. Telephone URLs open the dial pad
 without placing a call and replace any previously entered digits. Spaces,
-parentheses, dots and hyphens are ignored. Unsupported characters such as
-`+` return HTTP 422 before the dial pad changes. If the keys do not appear
+parentheses, dots and hyphens are ignored. The simulated keypad accepts
+digits, `*` and `#`. For international numbers, a single leading `+` or `%2B`
+followed by digits is accepted. The display keeps the country code and omits
+the plus sign. Other prefixes return HTTP 422 before the dial pad changes.
+If the keys do not appear
 within ten seconds, `open_app` returns `module_unavailable` without entering
 digits or revoking the lease. Inspect the returned `error` for missing records
 or unavailable applications. See OpenAPI for request fields.
+
+Send `{"type":"prepare_home"}` to return to the launcher and select the page
+with the most free cells among pages with an app icon and an empty cell.
+The service returns the verified zero-based page index in `data.page` or a
+`module_unavailable` error if it cannot confirm a suitable page.
 
 ## Seed a phone
 
@@ -289,7 +310,8 @@ values and distinct random hexadecimal keys. This file is sourced by Bash.
 | `MOBILEGYM_DEPLOY_KEY` | Private host key for drain and resume |
 | `MOBILEGYM_CAPACITY` | Maximum concurrent phones (default 8) |
 | `MOBILEGYM_ISOLATION` | `pages` (default) or `browsers` |
-| `MOBILEGYM_PAGES_PER_BROWSER` | Maximum phones per Chromium in page mode (default 4) |
+| `MOBILEGYM_PAGES_PER_BROWSER` | Maximum phones per Chromium in page mode (default 5) |
+| `MOBILEGYM_PARALLEL_LOADS` | Maximum simultaneous phone starts and resets combined (default 2) |
 | `MOBILEGYM_BIND` | Keep `127.0.0.1` for SSH access |
 | `MOBILEGYM_PORT` | Keep `9090` for the benchmark tunnel and deployment check |
 | `MOBILEGYM_ACTION_DELAY_SEC` | Set to `1.0` for comparable benchmark runs |
@@ -368,7 +390,9 @@ replay an interrupted action.
 
 Use the session token with `GET /scroll` to read the main scroll container's
 `scroll_top` in CSS pixels (null if absent). Use `GET /screenshot?format=png`
-for a lossless frame when the client will re-encode the image.
+for a lossless frame. When `GET /health` reports `jpeg_quality: true`, request
+`GET /screenshot?format=jpeg&quality=80` for a browser-encoded JPEG. Quality
+ranges from 1 to 100 and defaults to 80.
 
 ## Offline tests
 

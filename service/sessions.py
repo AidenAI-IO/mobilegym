@@ -4,7 +4,7 @@ import asyncio
 import logging
 import secrets
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -18,6 +18,7 @@ from .models import MAX_LEASE_SEC, CreatedSession, SessionInfo
 
 log = logging.getLogger(__name__)
 CLOSE_WAIT_SEC = 15
+LOAD_QUEUE_TIMEOUT_SEC = 90
 OPERATION_TIMEOUT_SEC = 75
 
 
@@ -29,6 +30,7 @@ class Session:
     deadline: float = 0
     expires_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     busy: bool = False
+    unused: bool = True
 
     def renew(self, ttl: int, *, limit: float | None = None) -> SessionInfo:
         now = time.monotonic()
@@ -43,7 +45,12 @@ class Session:
 
 
 class Sessions:
-    def __init__(self, capacity: int, factory: Callable[[], MobileGymEnv]):
+    def __init__(self, capacity: int, factory: Callable[[], MobileGymEnv], *, parallel_loads: int = 2):
+        if parallel_loads < 1:
+            raise ValueError("MOBILEGYM_PARALLEL_LOADS must be positive")
+        # Bound concurrent page navigation and hydration across suites. Ordinary
+        # actions on other phones do not wait for these permits.
+        self.page_loads = asyncio.Semaphore(parallel_loads)
         if capacity < 1:
             raise ValueError("capacity must be positive")
         self.capacity = capacity
@@ -75,29 +82,45 @@ class Sessions:
             return 0
         return max(0, self.capacity - len(self.active) - self.opening - len(self.closing))
 
+    @asynccontextmanager
+    async def _load_slot(self):
+        try:
+            async with asyncio.timeout(LOAD_QUEUE_TIMEOUT_SEC):
+                await self.page_loads.acquire()
+        except TimeoutError as exc:
+            raise HTTPException(503, "Page load queue is full", headers={"Retry-After": "1"}) from exc
+        try:
+            yield
+        finally:
+            self.page_loads.release()
+
     async def create(self, ttl: int) -> CreatedSession:
         if self.draining:
             raise HTTPException(503, "Service is draining for a restart", headers={"Retry-After": "30"})
         # Reserve before the first await, including while Chromium is starting.
         if not self.available:
             raise HTTPException(429, "No available phones", headers={"Retry-After": "1"})
-        session = Session(self.factory())
         self.opening += 1
         try:
-            async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
-                await session.env.start()
-                await session.env.reset(app_ids=[])
-            info = self.renew(session, ttl)
-            self.active[session.id] = session
-            return CreatedSession(**info.model_dump(), token=session.token)
-        except BaseException:
-            await self.close(session)
-            raise
+            async with self._load_slot():
+                if self.draining:
+                    raise HTTPException(503, "Service is draining for a restart", headers={"Retry-After": "30"})
+                session = Session(self.factory())
+                try:
+                    async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
+                        await session.env.start()
+                        await session.env.reset(app_ids=[])
+                    info = self.renew(session, ttl)
+                    self.active[session.id] = session
+                    return CreatedSession(**info.model_dump(), token=session.token)
+                except BaseException:
+                    await self.close(session)
+                    raise
         finally:
             self.opening -= 1
 
     @asynccontextmanager
-    async def use(self, session_id: str, token: str):
+    async def use(self, session_id: str, token: str, *, loading: bool = False):
         session = self.active.get(session_id)
         if (session is None or not secrets.compare_digest(session.token, token)
                 or session.deadline <= time.monotonic()):
@@ -106,14 +129,20 @@ class Sessions:
             raise HTTPException(409, "Phone is busy")
         session.busy = True
         try:
-            async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
-                yield session
-        except (TimeoutError, PlaywrightTimeoutError, asyncio.CancelledError):
-            # Cancelling evaluate() cannot stop JavaScript already running in the
-            # page. Remove the route before admitting another operation.
-            if session.id in self.active:
-                self._start_close(session)
-            raise
+            # While queued, keep the lease exclusive. Cancellation here cannot
+            # leave any browser operation in flight, so preserve the phone.
+            async with self._load_slot() if loading else nullcontext():
+                try:
+                    async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
+                        yield session
+                except (TimeoutError, PlaywrightTimeoutError, asyncio.CancelledError):
+                    # Cancelling evaluate() cannot stop JavaScript already running.
+                    if session.id in self.active:
+                        self._start_close(session)
+                    raise
+                finally:
+                    # Even a failed operation may have mutated the browser.
+                    session.unused = False
         finally:
             session.busy = False
 

@@ -44,6 +44,33 @@ def browsers(monkeypatch):
     return launched
 
 
+@pytest.mark.asyncio
+async def test_ten_phones_share_two_browsers_and_limit_parallel_starts(browsers, monkeypatch):
+    monkeypatch.setenv("MOBILEGYM_CAPACITY", "10")
+    monkeypatch.setenv("MOBILEGYM_API_KEY", "test")
+    monkeypatch.delenv("MOBILEGYM_PAGES_PER_BROWSER", raising=False)
+    monkeypatch.setenv("MOBILEGYM_PARALLEL_LOADS", "2")
+    active = peak = 0
+
+    async def ready(*args, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+
+    monkeypatch.setattr(MobileGymEnv, "_wait_ready", ready)
+    app = api.from_env()
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            requests = [client.post("/v1/sessions", headers={"Authorization": "Bearer test"}, json={})
+                        for _ in range(10)]
+            assert all(r.status_code == 201 for r in await asyncio.gather(*requests))
+            assert [b.contexts[0].new_page.await_count for b in browsers] == [5, 5]
+            assert peak == 2
+    assert all(b.close.await_count == 1 for b in browsers)
+
+
 def leases():
     pool = page_pool.PagePool(url="http://web/?storageIsolation=off", delay=0, pages_per_browser=2)
     return Sessions(3, pool.new_phone)
@@ -175,6 +202,31 @@ async def test_concurrent_recovery_replaces_only_the_lost_group(browsers, discon
     await sessions.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_first_reset_recovers_after_browser_disconnect(browsers, monkeypatch):
+    pool = leases()
+    app = api.create_app(key="test", sessions=pool)
+    async with app.router.lifespan_context(app):
+        lease = await pool.create(60)
+        env = pool.active[lease.id].env
+        original = env.page
+        browsers[0].is_connected.return_value = False
+        original.is_closed.return_value = True
+
+        async def ready(self, *, app_ids, timeout_ms):
+            if self.page is original:
+                raise RuntimeError("Target page, context or browser has been closed")
+            assert app_ids == ["clock"]
+
+        monkeypatch.setattr(MobileGymEnv, "_wait_ready", ready)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/v1/sessions/{lease.id}/reset", json={"app_ids": ["clock"]},
+                                         headers={"Authorization": f"Bearer {lease.token}"})
+        assert response.status_code == 204
+        assert env.page is not original and len(browsers) == 2
+        assert pool.active[lease.id].env is env
+
+
 @pytest.mark.parametrize("setting,value", [("MOBILEGYM_ISOLATION", "unknown"), ("MOBILEGYM_PAGES_PER_BROWSER", "0")])
 def test_invalid_pool_configuration_fails_before_startup(monkeypatch, setting, value):
     monkeypatch.setenv("MOBILEGYM_API_KEY", "local")
@@ -267,7 +319,7 @@ async def test_copy_and_cut_round_trip_through_phone_clipboard():
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("MOBILEGYM_TEST_WEB_URL"), reason="requires a running simulator web server")
-async def test_repeated_dial_replaces_the_number_and_rejects_international_prefixes():
+async def test_repeated_dial_replaces_the_number_and_preserves_country_codes():
     sessions = Sessions(1, lambda: page_pool.ServicePhone(
         url=os.environ["MOBILEGYM_TEST_WEB_URL"], headless=True, verbose=False, delay_after_action=0,
     ))
@@ -281,14 +333,23 @@ async def test_repeated_dial_replaces_the_number_and_rejects_international_prefi
             headers={"Authorization": f"Bearer {lease.token}"},
         ) as client:
             display = page.locator("[data-dialpad-digits]")
-            for number, expected in (("123", "123"), ("4-5%206", "456")):
+            for number, expected in (("123", "123"), ("+86 139-1234-5678", "8613912345678"),
+                                     ("%2B1(555)1234", "15551234"), ("4-5%206", "456")):
                 response = await client.post("os", json={"type": "open_app", "url": f"tel:{number}"})
                 assert response.json() == {"method": "dial"}
                 assert await display.get_attribute("data-dialpad-digits") == expected
-            for prefix in ("+", "%2B"):
+            for prefix in ("++", "9%2B"):
                 response = await client.post("os", json={"type": "open_app", "url": f"tel:{prefix}123"})
                 assert response.status_code == 422
                 assert await display.get_attribute("data-dialpad-digits") == "456"
+
+            result = await client.post("os", json={"type": "prepare_home"})
+            index = result.json()["data"]["page"]
+            current = page.locator('[data-launcher-page][data-page-active="true"]')
+            assert await current.is_visible()
+            assert int(await current.get_attribute("data-launcher-page")) == index
+            assert int(await current.get_attribute("data-page-apps")) > 0
+            assert int(await current.get_attribute("data-page-free")) > 0
 
 
 def test_secure_context_exception_is_restricted_to_the_compose_origin():

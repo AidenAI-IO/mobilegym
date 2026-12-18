@@ -796,6 +796,8 @@ class MobileGymEnv(BaseMobileEnv):
         self,
         app_ids: list[str] | None = None,
         timeout_ms: int = DEFAULT_RESET_TIMEOUT_MS,
+        *,
+        reuse_clean_page: bool = False,
     ) -> None:
         """Reset environment and start new episode.
 
@@ -815,6 +817,8 @@ class MobileGymEnv(BaseMobileEnv):
             app_ids: App IDs whose heavy data loaders should be preloaded.
                      None loads every registered loader; [] skips eager loading.
             timeout_ms: Total budget shared by reset, retries, and readiness.
+            reuse_clean_page: Preload without navigation if the caller guarantees
+                no interactions since allocation. Crash recovery still applies.
 
         A crashed page cannot be repaired by navigating it again, so a crash
         rebuilds the context and page once through restart() and resets the
@@ -827,6 +831,8 @@ class MobileGymEnv(BaseMobileEnv):
         deadline = time.monotonic() + max(1, timeout_ms) / 1000
         if not self._recovery_pending:
             try:
+                if reuse_clean_page:
+                    self._fresh = True
                 await self._reset_page(app_ids, timeout_ms, deadline)
                 return
             except Exception as e:
@@ -898,8 +904,8 @@ class MobileGymEnv(BaseMobileEnv):
                 await asyncio.sleep(min(0.5 + attempt * 1.0, max(0.0, deadline - time.monotonic())))
                 logger.info(f"{self._log_prefix}[page#{self._page_seq}] reset retry: goto only (skipping resetState)")
 
-    async def step(self, action: Action) -> StepResult:
-        """Execute action and return result."""
+    async def apply_action(self, action: Action) -> StepResult | None:
+        """Apply input and its delay. Only control actions produce an immediate result."""
         self._step_count += 1
         sw = self.stopwatch
 
@@ -919,7 +925,14 @@ class MobileGymEnv(BaseMobileEnv):
             if self.verbose:
                 logger.warning(f"Unknown action type: {action.action_type}")
 
-        with sw.phase("obs"):
+        return None
+
+    async def step(self, action: Action) -> StepResult:
+        """Execute action and return result."""
+        result = await self.apply_action(action)
+        if result is not None:
+            return result
+        with self.stopwatch.phase("obs"):
             obs = await self._get_observation(include_state=False)
 
         return StepResult(
