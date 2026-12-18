@@ -47,7 +47,8 @@ services:
       MOBILEGYM_ACTION_DELAY_SEC: ${MOBILEGYM_ACTION_DELAY_SEC:-0.8}
       MOBILEGYM_CAPACITY: ${MOBILEGYM_CAPACITY:-8}
       MOBILEGYM_ISOLATION: ${MOBILEGYM_ISOLATION:-pages}
-      MOBILEGYM_PAGES_PER_BROWSER: ${MOBILEGYM_PAGES_PER_BROWSER:-4}
+      MOBILEGYM_PAGES_PER_BROWSER: ${MOBILEGYM_PAGES_PER_BROWSER:-5}
+      MOBILEGYM_PARALLEL_LOADS: ${MOBILEGYM_PARALLEL_LOADS:-2}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=1); urllib.request.urlopen('http://mobilegym-web:4173/', timeout=1)"]
       interval: 5s

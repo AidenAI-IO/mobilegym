@@ -79,12 +79,20 @@ class Notification(RequestBody):
     body: OptionalText | None = None
 
 
+class PrepareHome(RequestBody):
+    type: Literal["prepare_home"]
+
+
 class Clock(RequestBody):
     type: Literal["clock"]
 
 
 def dial_digits(url: str) -> str:
     digits = "".join(c for c in unquote(url[4:]) if c not in " -().")
+    # The virtual keypad has no plus key. Keep the country code and reject
+    # malformed prefixes or supplementary-service codes with a leading plus.
+    if digits.startswith("+") and digits[1:].isascii() and digits[1:].isdigit():
+        return digits[1:]
     if not digits or any(c not in "0123456789*#" for c in digits):
         raise ValueError("Unsupported telephone number. The dial pad supports digits, * and #.")
     return digits
@@ -107,7 +115,7 @@ class Launch(RequestBody):
 
 
 Operation = Annotated[
-    CreateEvent | QueryEvents | DeleteEvent | QueryContacts | CreateContact | UpdateContact | Notification | Clock | Launch,
+    CreateEvent | QueryEvents | DeleteEvent | QueryContacts | CreateContact | UpdateContact | Notification | Clock | Launch | PrepareHome,
     Field(discriminator="type"),
 ]
 
@@ -252,7 +260,38 @@ async def launch(env, body):
     return {"error": {"code": "app_not_installed", "message": "No installed application matches this target"}}
 
 
+async def prepare_home(page):
+    """Choose an existing launcher page with a draggable app and an empty cell."""
+    await page.evaluate("() => window.__OS__.goHome()")
+    workspace = page.locator("[data-launcher-workspace]")
+    try:
+        await workspace.wait_for(state="visible", timeout=5000)
+        target = await workspace.evaluate("""el => {
+            const pages = Array.from(el.children, node => node.dataset)
+                .filter(p => Number(p.pageApps) > 0 && Number(p.pageFree) > 0)
+                .sort((a, b) => Number(b.pageFree) - Number(a.pageFree));
+            if (!pages.length) return null;
+            const index = Number(pages[0].launcherPage);
+            el.scrollTo({left: index * el.clientWidth, behavior: 'instant'});
+            return index;
+        }""")
+        if target is not None:
+            await page.wait_for_function("""index => {
+                const el = document.querySelector('[data-launcher-workspace]');
+                const item = el?.children[index]?.dataset;
+                return el?.clientWidth > 0 && item?.pageActive === 'true'
+                    && Number(item.pageApps) > 0 && Number(item.pageFree) > 0
+                    && Math.abs(el.scrollLeft - index * el.clientWidth) <= 1;
+            }""", arg=target, timeout=3000)
+            return {"data": {"page": target}}
+    except PlaywrightTimeoutError:
+        pass
+    return {"error": {"code": "module_unavailable", "message": "No suitable home page"}}
+
+
 async def operate(env, body: Operation):
+    if isinstance(body, PrepareHome):
+        return await prepare_home(env.page)
     if isinstance(body, Launch):
         return await launch(env, body)
     if isinstance(body, Clock):

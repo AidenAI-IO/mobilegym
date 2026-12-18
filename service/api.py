@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
@@ -88,7 +88,7 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
     async def health():
         # The image build records its Git commit so clients can attribute results.
         return {
-            "status": "ok", "api_version": 1,
+            "status": "ok", "api_version": 1, "jpeg_quality": True,
             "commit": os.getenv("MOBILEGYM_COMMIT") or "unknown",
             "draining": sessions.draining,
         }
@@ -157,7 +157,13 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
     @app.post(path + "/reset", status_code=204)
     async def reset(phone: Phone, body: Reset):
         try:
-            await phone.env.reset(app_ids=body.app_ids)
+            async with sessions.page_loads:
+                if phone.unused:
+                    # Allocation already reset this tab. Load any requested apps
+                    # without navigating away from the freshly isolated page.
+                    await phone.env.wait_ready(app_ids=body.app_ids)
+                else:
+                    await phone.env.reset(app_ids=body.app_ids)
         except RuntimeError as exc:
             raise HTTPException(503, "Reset failed") from exc
         return Response(status_code=204)
@@ -272,16 +278,23 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
 
     @app.get(path + "/screenshot", response_class=Response,
              responses={200: {"content": {"image/jpeg": {}, "image/png": {}}}})
-    async def screenshot(phone: Phone, format: Literal["jpeg", "png"] = "jpeg"):
+    async def screenshot(
+        phone: Phone, format: Literal["jpeg", "png"] = "jpeg",
+        quality: Annotated[int, Query(ge=1, le=100)] = 80,
+    ):
         if format == "png":
             return Response(await phone.env.page.screenshot(type="png"), media_type="image/png")
-        data = await phone.env.page.screenshot(type="jpeg", quality=80)
+        data = await phone.env.page.screenshot(type="jpeg", quality=quality)
         return Response(data, media_type="image/jpeg")
 
-    @app.post(path + "/actions", response_class=Response, responses=jpeg)
-    async def act(phone: Phone, body: PhoneAction):
+    @app.post(path + "/actions", response_class=Response,
+              responses={**jpeg, 204: {"description": "Action completed without capture"}})
+    async def act(phone: Phone, body: PhoneAction, capture: bool = True):
         if isinstance(body, OpenApp) and body.value not in MobileGymEnv.APP_NAME_MAP.values():
             raise HTTPException(422, "Unknown app ID")
+        if not capture:
+            await phone.env.apply_action(to_action(body))
+            return Response(status_code=204)
         step = await phone.env.step(to_action(body))
         return Response(step.observation.screenshot_bytes, media_type="image/jpeg")
 
@@ -299,7 +312,7 @@ def from_env() -> FastAPI:
 
     if isolation == "pages":
         pool = PagePool(
-            url=url, delay=delay, pages_per_browser=int(os.getenv("MOBILEGYM_PAGES_PER_BROWSER", "4")),
+            url=url, delay=delay, pages_per_browser=int(os.getenv("MOBILEGYM_PAGES_PER_BROWSER", "5")),
         )
         new_phone = pool.new_phone
     elif isolation == "browsers":
@@ -310,6 +323,6 @@ def from_env() -> FastAPI:
     return create_app(
         key=os.getenv("MOBILEGYM_API_KEY", ""),
         deploy_key=os.getenv("MOBILEGYM_DEPLOY_KEY", ""),
-        sessions=Sessions(capacity, new_phone),
+        sessions=Sessions(capacity, new_phone, parallel_loads=int(os.getenv("MOBILEGYM_PARALLEL_LOADS", "2"))),
         scroll_lab_sha256=scroll_lab_digest(),
     )

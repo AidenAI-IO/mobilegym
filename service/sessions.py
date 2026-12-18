@@ -29,6 +29,7 @@ class Session:
     deadline: float = 0
     expires_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     busy: bool = False
+    unused: bool = True
 
     def renew(self, ttl: int, *, limit: float | None = None) -> SessionInfo:
         now = time.monotonic()
@@ -43,7 +44,12 @@ class Session:
 
 
 class Sessions:
-    def __init__(self, capacity: int, factory: Callable[[], MobileGymEnv]):
+    def __init__(self, capacity: int, factory: Callable[[], MobileGymEnv], *, parallel_loads: int = 2):
+        if parallel_loads < 1:
+            raise ValueError("MOBILEGYM_PARALLEL_LOADS must be positive")
+        # Bound concurrent page navigation and hydration across suites. Ordinary
+        # actions on other phones do not wait for these permits.
+        self.page_loads = asyncio.Semaphore(parallel_loads)
         if capacity < 1:
             raise ValueError("capacity must be positive")
         self.capacity = capacity
@@ -84,7 +90,7 @@ class Sessions:
         session = Session(self.factory())
         self.opening += 1
         try:
-            async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
+            async with asyncio.timeout(OPERATION_TIMEOUT_SEC), self.page_loads:
                 await session.env.start()
                 await session.env.reset(app_ids=[])
             info = self.renew(session, ttl)
@@ -115,6 +121,8 @@ class Sessions:
                 self._start_close(session)
             raise
         finally:
+            # Even a failed request may already have mutated the browser.
+            session.unused = False
             session.busy = False
 
     def _start_close(self, session: Session) -> asyncio.Task:

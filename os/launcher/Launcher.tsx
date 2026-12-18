@@ -2888,6 +2888,7 @@ export const Launcher: React.FC = () => {
         <div className="flex-1 overflow-hidden">
           <div
             ref={scrollContainerRef}
+            data-launcher-workspace="true"
             className={`h-full flex overflow-y-hidden no-scrollbar ${drag ? 'overflow-x-hidden' : 'overflow-x-auto'}`}
             style={{
               scrollSnapType: 'x mandatory',
@@ -2951,6 +2952,10 @@ export const Launcher: React.FC = () => {
             {layout.screens.map((screen, screenIdx) => (
               <div
                 key={screen.id}
+                data-launcher-page={screenIdx}
+                data-page-active={screenIdx === currentPage}
+                data-page-apps={screen.placements.filter(p => layout.items[p.itemId]?.kind === 'app').length}
+                data-page-free={layout.grid.columns * layout.grid.rows - screen.placements.reduce((n, p) => n + p.spanX * p.spanY, 0)}
                 className="min-w-full w-full flex-shrink-0 py-6 px-4"
                 style={{ scrollSnapAlign: 'start' }}
               >

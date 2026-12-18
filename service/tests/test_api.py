@@ -54,9 +54,19 @@ async def test_owner_and_action_isolation(api):
     assert "mobilegym;dur=" in r.headers["server-timing"]
     action = one.step.await_args.args[0]
     assert action.action_type == ActionType.CLICK and action.data == {"point": [12, 34]}
+    r = await c.post(a + "/actions?capture=false", headers=ha, json={"type": "CLICK", "point": [4, 2]})
+    assert r.status_code == 204 and not r.content
+    assert one.apply_action.await_args.args[0].data == {"point": [4, 2]}
+    one.step.assert_awaited_once()
     two.step.assert_not_awaited()
     assert (await c.post(b + "/reset", headers=hb, json={"app_ids": ["clock"]})).status_code == 204
+    two.wait_ready.assert_awaited_once_with(app_ids=["clock"])
+    two.reset.assert_awaited_once_with(app_ids=[])
+    assert (await c.post(b + "/reset", headers=hb, json={"app_ids": ["clock"]})).status_code == 204
     two.reset.assert_awaited_with(app_ids=["clock"])
+    assert (await c.post(a + "/reset", headers=ha, json={})).status_code == 204
+    one.wait_ready.assert_not_awaited()
+    assert one.reset.await_count == 2
     assert (await c.delete(a, headers=ha)).status_code == 204
     one.close.assert_awaited_once()
     assert (await c.get(a, headers=ha)).status_code == 404
@@ -214,8 +224,10 @@ async def test_os_operations_validate_before_mutation_and_use_phone_token(api):
         {"type": "contacts_query", "limit": 0},
         {"type": "open_app", "url": "file:///etc/hosts"},
         {"type": "open_app", "app": "Clock", "url": "tel:123"},
-        {"type": "open_app", "url": "tel:+15551234"},
-        {"type": "open_app", "url": "tel:%2B15551234"},
+        {"type": "open_app", "url": "tel:++15551234"},
+        {"type": "open_app", "url": "tel:1%2B5551234"},
+        {"type": "open_app", "url": "tel:+"},
+        {"type": "open_app", "url": "tel:+*123#"},
         {"type": "open_app", "url": "tel:---"},
         {"type": "notification_send", "title": "Hi", "script": "unexpected"},
     ):
@@ -284,6 +296,12 @@ async def test_lossless_screenshot_and_scroll_stay_in_the_requested_session(api)
     result = await client.get(path + "/screenshot?format=png", headers=auth)
     assert result.headers["content-type"] == "image/png"
     page.screenshot.assert_awaited_once_with(type="png")
+    page.screenshot.return_value = b"jpeg"
+    result = await client.get(path + "/screenshot?quality=37", headers=auth)
+    assert result.headers["content-type"] == "image/jpeg" and result.content == b"jpeg"
+    page.screenshot.assert_awaited_with(type="jpeg", quality=37)
+    for invalid in ("0", "101", "bad"):
+        assert (await client.get(path + "/screenshot?quality=" + invalid, headers=auth)).status_code == 422
     assert (await client.get(path + "/screenshot?format=invalid", headers=auth)).status_code == 422
 
 
@@ -292,7 +310,7 @@ async def test_health_reports_the_deployed_commit(api, monkeypatch):
     client, _ = api
     monkeypatch.setenv("MOBILEGYM_COMMIT", "0123abc")
     assert (await client.get("/health")).json() == {
-        "status": "ok", "api_version": 1, "commit": "0123abc", "draining": False,
+        "status": "ok", "api_version": 1, "commit": "0123abc", "draining": False, "jpeg_quality": True,
     }
     monkeypatch.delenv("MOBILEGYM_COMMIT")
     assert (await client.get("/health")).json()["commit"] == "unknown"

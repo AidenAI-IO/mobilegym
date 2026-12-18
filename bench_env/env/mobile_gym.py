@@ -898,8 +898,8 @@ class MobileGymEnv(BaseMobileEnv):
                 await asyncio.sleep(min(0.5 + attempt * 1.0, max(0.0, deadline - time.monotonic())))
                 logger.info(f"{self._log_prefix}[page#{self._page_seq}] reset retry: goto only (skipping resetState)")
 
-    async def step(self, action: Action) -> StepResult:
-        """Execute action and return result."""
+    async def apply_action(self, action: Action) -> StepResult | None:
+        """Apply input and its delay. Only control actions produce an immediate result."""
         self._step_count += 1
         sw = self.stopwatch
 
@@ -919,7 +919,14 @@ class MobileGymEnv(BaseMobileEnv):
             if self.verbose:
                 logger.warning(f"Unknown action type: {action.action_type}")
 
-        with sw.phase("obs"):
+        return None
+
+    async def step(self, action: Action) -> StepResult:
+        """Execute action and return result."""
+        result = await self.apply_action(action)
+        if result is not None:
+            return result
+        with self.stopwatch.phase("obs"):
             obs = await self._get_observation(include_state=False)
 
         return StepResult(
