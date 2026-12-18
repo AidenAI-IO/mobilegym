@@ -303,6 +303,43 @@ async def test_drain_refuses_new_phones_but_keeps_existing_leases(api):
 
 
 @pytest.mark.asyncio
+async def test_drain_heartbeat_cannot_extend_leases_forever(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    phone = next(iter(pool.active.values()))
+    await c.post("/v1/drain", headers=headers("deploy"))
+    first = await c.post(path + "/renew", headers=auth, json={"ttl_sec": 600})
+    deadline = phone.deadline
+    await asyncio.sleep(0.01)
+    await c.post("/v1/drain", headers=headers("deploy"))
+    again = await c.post(path + "/renew", headers=auth, json={"ttl_sec": 600})
+    assert first.status_code == again.status_code == 200
+    assert phone.deadline == deadline
+    await c.delete("/v1/drain", headers=headers("deploy"))
+    await c.post(path + "/renew", headers=auth, json={"ttl_sec": 600})
+    assert phone.deadline > deadline
+
+
+@pytest.mark.asyncio
+async def test_timed_out_operation_invalidates_page_before_followup(api, monkeypatch):
+    c, pool = api
+    path, auth = await allocate(c)
+    phone = next(iter(pool.active.values()))
+    monkeypatch.setattr("service.sessions.OPERATION_TIMEOUT_SEC", 0.02)
+
+    async def stall(*_):
+        await asyncio.Event().wait()
+
+    phone.env.step.side_effect = stall
+    response = await c.post(path + "/actions", headers=auth, json={"type": "HOME"})
+    assert response.status_code == 504
+    assert not phone.busy
+    assert (await c.get(path + "/state", headers=auth)).status_code == 404
+    phone.env.close.assert_awaited_once()
+    assert pool.available == pool.capacity
+
+
+@pytest.mark.asyncio
 async def test_interrupted_deploy_eventually_allows_new_leases(api):
     client, pool = api
     await client.post("/v1/drain", headers=headers("deploy"))

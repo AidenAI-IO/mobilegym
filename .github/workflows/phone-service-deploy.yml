@@ -59,30 +59,11 @@ jobs:
           cache-from: type=gha,scope=phone-${{ matrix.target }}
           cache-to: type=gha,mode=max,scope=phone-${{ matrix.target }}
 
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Update latest after both builds succeed
-        run: |
-          for target in web api; do
-            image="$IMAGE_PREFIX-$target"
-            docker buildx imagetools create --tag "$image:latest" "$image:$GITHUB_SHA"
-          done
-
   deploy:
-    needs: publish
+    needs: build
     if: >-
       github.ref == 'refs/heads/main' && !cancelled() && github.repository == 'AidenAI-IO/mobilegym'
-      && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.image_commit != ''))
+      && (needs.build.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.image_commit != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -118,3 +99,23 @@ jobs:
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
               -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ConnectionAttempts=3 \
               -o ServerAliveInterval=20 -o ServerAliveCountMax=3 "mg-deploy@$host"
+
+  publish:
+    needs: deploy
+    if: ${{ !inputs.image_commit }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update latest after deployment verification
+        run: |
+          for target in web api; do
+            image="$IMAGE_PREFIX-$target"
+            docker buildx imagetools create --tag "$image:latest" "$image:$GITHUB_SHA"
+          done

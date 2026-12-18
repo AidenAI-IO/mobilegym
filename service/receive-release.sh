@@ -31,6 +31,8 @@ unset token
 set -a
 . ./service.env
 set +a
+# Recovery without draining is reserved for an interactive host administrator.
+unset MOBILEGYM_FORCE_DEPLOY
 export MOBILEGYM_IMAGE_TAG="$revision" MOBILEGYM_COMMIT="$revision"
 export MOBILEGYM_IMAGE_PREFIX=ghcr.io/aidenai-io/mobilegym
 release="releases/$revision"

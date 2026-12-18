@@ -9,9 +9,13 @@ services:
       target: web
       args:
         NODE_IMAGE: ${MOBILEGYM_NODE_IMAGE:-node:22-bookworm-slim}
-    # The API shares this network namespace so Chromium can use a loopback origin.
-    ports:
-      - "${MOBILEGYM_BIND:-127.0.0.1}:${MOBILEGYM_PORT:-9090}:9090"
+    # Chromium upgrades the bare "web" host to HTTPS.
+    networks:
+      default:
+        aliases: [mobilegym-web]
+    # Keep the preview private on the Compose network. This override also
+    # works with older images whose default command binds only loopback.
+    command: ["node", "node_modules/vite/bin/vite.js", "preview", "--host", "0.0.0.0", "--port", "4173", "--strictPort"]
     init: true
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1))"]
@@ -29,7 +33,8 @@ services:
         DEBIAN_MIRROR: ${MOBILEGYM_DEBIAN_MIRROR:-}
         MOBILEGYM_COMMIT: ${MOBILEGYM_COMMIT:-unknown}
     init: true
-    network_mode: service:web
+    ports:
+      - "${MOBILEGYM_BIND:-127.0.0.1}:${MOBILEGYM_PORT:-9090}:9090"
     shm_size: 1gb
     stop_grace_period: 45s
     depends_on:
@@ -37,13 +42,13 @@ services:
         condition: service_healthy
     environment:
       MOBILEGYM_API_KEY: ${MOBILEGYM_API_KEY:?Set MOBILEGYM_API_KEY}
-      MOBILEGYM_WEB_URL: http://127.0.0.1:4173
+      MOBILEGYM_WEB_URL: http://mobilegym-web:4173
       MOBILEGYM_ACTION_DELAY_SEC: ${MOBILEGYM_ACTION_DELAY_SEC:-0.8}
       MOBILEGYM_CAPACITY: ${MOBILEGYM_CAPACITY:-8}
       MOBILEGYM_ISOLATION: ${MOBILEGYM_ISOLATION:-pages}
       MOBILEGYM_PAGES_PER_BROWSER: ${MOBILEGYM_PAGES_PER_BROWSER:-4}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=2)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=1); urllib.request.urlopen('http://mobilegym-web:4173/', timeout=1)"]
       interval: 5s
       timeout: 3s
       retries: 12

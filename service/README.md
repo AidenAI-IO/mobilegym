@@ -36,7 +36,9 @@ curl -fsS http://127.0.0.1:9090/health
 ```
 
 Compose starts an internal web preview and a single API worker. Only the API
-is published on host loopback. Set `MOBILEGYM_PORT` to change the host port
+is published on host loopback. The API reaches the preview over the private
+Compose network at `http://mobilegym-web:4173`. Each container can restart
+independently. The API container health check also probes the preview. Set `MOBILEGYM_PORT` to change the host port
 and `MOBILEGYM_CAPACITY` to change the phone limit. For access
 from another machine, use a private tunnel or a TLS proxy with access controls.
 Set `MOBILEGYM_ACTION_DELAY_SEC` before startup to adjust the settling delay
@@ -111,7 +113,7 @@ if [ -n "${api_pid:-}" ]; then kill "$api_pid"; fi
 
 `GET /health` reports process liveness and the API version. It does not
 launch a browser. `POST /v1/sessions` accepts an object with an optional
-`ttl_sec` (1–3600 seconds, default 600). A successful response returns
+`ttl_sec` (1–600 seconds, default 600). A successful response returns
 HTTP 201 with `id`, `token` and UTC `expires_at`. Only creation returns
 the token. All paths below are relative to `/v1/sessions/{id}`.
 
@@ -145,20 +147,23 @@ An action includes the simulator's normal settling delay and capture.
 `Server-Timing` reports server processing through response preparation in
 milliseconds. Record client elapsed time separately for transport comparisons.
 
-- A full instance returns 429 and a draining one returns 503, both with `Retry-After`. Starting and closing phones count towards capacity. A failed cleanup keeps its slot reserved until restart.
+- A full instance returns 429 and a draining one returns 503, both with `Retry-After`. Starting and closing phones count towards capacity. A failed tab close retires the affected browser once its other leases finish. New leases go to another browser. If driver shutdown itself fails, the affected slots stay reserved until restart.
 - Missing credentials return 401. An invalid creation key returns 403.
   A missing, released, expired or mismatched session returns 404.
 - Send one operation at a time per phone. Overlap returns 409. Renew before
   expiry. An operation admitted before expiry can finish while cleanup waits.
 - Invalid actions return 422. Browser failures and operation timeouts can
-  return 503 and 504. Check the screen before retrying a failed action,
-  since dispatch may have succeeded before capture failed.
+  return 503 and 504. A timeout during an operation revokes that phone
+  and discards the page, since browser work can outlive the HTTP request.
+  Allocate a new phone and restart the episode. Never replay a failed action.
 
 ## Edit a focused field
 
 Send `{"type":"text","text":"hello"}` to `POST /input` for native keyboard
 events, or `{"type":"press","keys":["Control","v"]}` to paste from the
-current phone's simulated clipboard. Focus the field first. Each key chord
+current phone's simulated clipboard. Control+C copies the current selection
+and Control+X cuts an editable selection into that same clipboard. Password
+fields cannot be copied. Focus the field first. Each key chord
 accepts one key and optional Control, Shift and Alt modifiers.
 `{"type":"dismiss_panel"}` closes the shade or hides the soft keyboard.
 Use `GET /screenshot` when you need a frame after input. The session token
@@ -217,7 +222,8 @@ can persist.
 
 Every push to `main` runs `.github/workflows/phone-service-deploy.yml`. It
 publishes `ghcr.io/aidenai-io/mobilegym-web` and `ghcr.io/aidenai-io/mobilegym-api`
-tagged with the commit SHA and `latest`. The API image reports that commit in
+tagged with the commit SHA. The workflow promotes the pair to `latest` only
+after a successful deployment. The API image reports that commit in
 `GET /health` as `commit`, so clients can record which simulator produced a result.
 
 The deploy job runs on a GitHub-hosted runner and connects to a restricted
@@ -226,17 +232,22 @@ read-only package token over standard input. The server checks that the SHA
 belongs to the public fork's main history, logs in to GHCR using a temporary
 Docker config and runs the root-owned copy of `service/deploy.sh`.
 
-1. Pull the web and API images for that SHA before blocking new sessions.
+1. Skip a healthy pair already running the requested SHA. Otherwise record the
+   previous image IDs and pull both images before blocking new sessions.
 2. Call `POST /v1/drain` with the deployment key every ten seconds. New
-   allocations receive 503 and `Retry-After`. Existing leases can continue.
-   The drain expires after 60 seconds without a refresh.
+   allocations receive 503 and `Retry-After`. Existing leases and renewals
+   are capped at ten minutes from the start of this drain. A long benchmark or
+   Launcher session can expire. Schedule releases between runs when possible.
+   Refreshing the drain does not move this deadline. The drain expires after
+   60 seconds without a refresh.
 3. Wait for active, opening and closing phones. After
    `MOBILEGYM_DRAIN_TIMEOUT_SEC` (default 1800 seconds), fail the job and
    call `DELETE /v1/drain` to reopen the original service. Stop persistent
    clients before retrying.
 4. Replace both containers and check the commit returned by `/health`.
    Expect a brief interruption during replacement. If startup or version
-   verification fails, attempt to restore the previous local image pair.
+   verification fails, attempt to restore the previous pair by local image ID,
+   even when a mutable tag has moved.
    A successful deployment updates `/data/mobilegym/current` and `service.env`.
 
 ### Provision the Docker host
@@ -303,6 +314,17 @@ before switching the client tunnel or URL. Keep the old host until
 checkout with the original environment and project name. Browser state and
 session tokens cannot move between processes.
 
+### Recover a host with an unreachable drain endpoint
+
+The automatic job stops if the running API cannot drain. Check the deploy key,
+the API version and the local network first. If the old API cannot be recovered,
+a host administrator can run `MOBILEGYM_FORCE_DEPLOY=1 /data/mobilegym/host/service/deploy.sh`
+from the desired release directory with the normal exported settings, a valid
+registry login and the release lock held. This bypasses drain and the same-SHA
+shortcut, and discards all sessions. Use this only for manual recovery. The
+SSH release receiver ignores this setting. Rerun the release workflow afterward
+to synchronize the recorded release.
+
 ### Connectivity and monitoring
 
 Use SSH forwarding for clients outside the host.
@@ -320,7 +342,9 @@ process exit.
 
 Poll `/health` for process liveness and `GET /v1/capacity` with the service
 bearer key for active, opening, closing and available slots and the drain
-state. Alert on a nonzero `failed_cleanup` or persistent exhaustion. Inspect
+state. The `scroll_lab_sha256` field fingerprints the ordered Chinese titles
+and previews for clients that generate tasks from a separate fixture.
+Alert on a nonzero `failed_cleanup` or persistent exhaustion. Inspect
 `docker compose -f service/compose.yaml logs --tail 100 api`. A failed health
 probe alone does not restart a running container. A restart discards all
 in-memory sessions. Clients must reset before their next task and must never

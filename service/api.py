@@ -1,12 +1,15 @@
 """Virtual phone endpoints. Run one worker per instance."""
 
 import asyncio
+import hashlib
+import json
 import math
 import os
 import secrets
 import time
 from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -30,7 +33,15 @@ def bearer(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBear
     return auth.credentials
 
 
-def create_app(*, key: str, sessions: Sessions, deploy_key: str = "") -> FastAPI:
+def scroll_lab_digest() -> str:
+    """Hash the ordered text used by clients to generate Scroll Lab tasks."""
+    source = Path(__file__).resolve().parents[1] / "apps/ScrollLab/data/defaults.json"
+    rows = json.loads(source.read_text(encoding="utf-8"))["items"]
+    texts = [{"title": row["title"]["zh"], "preview": row["preview"]["zh"]} for row in rows]
+    return hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()
+
+
+def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab_sha256: str = "") -> FastAPI:
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ValueError("Set MOBILEGYM_API_KEY to a nonempty ASCII token without spaces")
 
@@ -99,7 +110,10 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "") -> FastAPI
 
     @app.get("/v1/capacity", dependencies=[Depends(service_owner)])
     async def capacity():
-        return usage()
+        result = usage()
+        if scroll_lab_sha256:
+            result["scroll_lab_sha256"] = scroll_lab_sha256
+        return result
 
     def deployer(token: str = Depends(bearer)):
         if not deploy_key or not secrets.compare_digest(deploy_key, token):
@@ -109,7 +123,7 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "") -> FastAPI
     async def drain():
         # The deployer refreshes the deadline until replacement. If the job
         # disappears, the old service automatically resumes accepting phones.
-        sessions.drain_until = time.monotonic() + 60
+        sessions.drain()
         return usage()
 
     @app.delete("/v1/drain", dependencies=[Depends(deployer)])
@@ -130,7 +144,7 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "") -> FastAPI
 
     @app.post(path + "/renew")
     async def renew(phone: Phone, body: Lease) -> SessionInfo:
-        return phone.renew(body.ttl_sec)
+        return sessions.renew(phone, body.ttl_sec)
 
     @app.delete(path, status_code=204, responses={202: {"description": "Cleanup still running"}})
     async def release(phone: Phone):
@@ -214,8 +228,22 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "") -> FastAPI
         elif isinstance(body, KeyboardText):
             await page.keyboard.type(body.text)
         elif isinstance(body, KeyPress):
-            # Paste from this virtual phone, never from the browser host.
-            if "Control" in body.keys and body.keys[-1].lower() == "v":
+            # Keep all three clipboard shortcuts local to this phone. Native
+            # clipboard events would otherwise use Chromium's shared clipboard.
+            shortcut = body.keys[-1].lower() if "Control" in body.keys else ""
+            if shortcut in ("c", "x"):
+                await page.evaluate("""cut => {
+                    const el = document.activeElement;
+                    const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+                    if (field && (el.type === 'password' || el.selectionStart == null)) return;
+                    const text = field ? el.value.slice(el.selectionStart, el.selectionEnd)
+                                       : window.getSelection()?.toString();
+                    if (!text) return;
+                    if (cut && (field ? el.readOnly || el.disabled : !el?.isContentEditable)) return;
+                    window.__OS__.clipboard.copyText(text, 'remote');
+                    if (cut) document.execCommand('delete');
+                }""", shortcut == "x")
+            elif shortcut == "v":
                 text = (await clipboard(phone)).text
                 if text:
                     await page.keyboard.insert_text(text)
@@ -283,4 +311,5 @@ def from_env() -> FastAPI:
         key=os.getenv("MOBILEGYM_API_KEY", ""),
         deploy_key=os.getenv("MOBILEGYM_DEPLOY_KEY", ""),
         sessions=Sessions(capacity, new_phone),
+        scroll_lab_sha256=scroll_lab_digest(),
     )

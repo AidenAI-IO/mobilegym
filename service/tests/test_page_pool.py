@@ -4,6 +4,7 @@ import asyncio
 import os
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from bench_env.env import MobileGymEnv
@@ -72,6 +73,40 @@ async def test_concurrent_leases_pack_tabs_and_retire_only_idle_browsers(browser
         await sessions.shutdown()
     first.close.assert_awaited_once()
     assert sessions.available == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["page", "browser"])
+async def test_close_error_retires_idle_group_and_recovers_capacity(browsers, failure):
+    sessions = leases()
+    created = await sessions.create(60)
+    phone = sessions.active[created.id]
+    group = phone.env._group
+    driver = group._driver
+    resource = phone.env.page if failure == "page" else browsers[0]
+    resource.close.side_effect = RuntimeError("close failed")
+    assert await sessions.close(phone)
+    driver.stop.assert_awaited_once()
+    assert not group.users and not phone.env._pool.groups
+    assert sessions.available == sessions.capacity
+
+
+@pytest.mark.asyncio
+async def test_failed_tab_waits_for_sibling_and_prevents_reuse(browsers, monkeypatch):
+    monkeypatch.setattr("service.sessions.CLOSE_WAIT_SEC", 0.05)
+    sessions = leases()
+    await sessions.create(60)
+    await sessions.create(60)
+    one, two = sessions.active.values()
+    one.env.page.close.side_effect = RuntimeError("close failed")
+    assert not await sessions.close(one)
+    assert sessions.available == 1
+    two.env.page.close.assert_not_awaited()
+    three = await sessions.create(60)
+    assert sessions.active[three.id].env._group is not two.env._group
+    await sessions.close(two)
+    await sessions.shutdown()
+    assert sessions.available == sessions.capacity
 
 
 @pytest.mark.asyncio
@@ -188,3 +223,39 @@ async def test_real_tabs_keep_storage_separate_across_reset_and_reallocation():
         assert await read(b) == ["two", "two"]
     finally:
         await sessions.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("MOBILEGYM_TEST_WEB_URL"), reason="requires a running simulator web server")
+async def test_copy_and_cut_round_trip_through_phone_clipboard():
+    pages = page_pool.PagePool(url=os.environ["MOBILEGYM_TEST_WEB_URL"], delay=0, pages_per_browser=2)
+    sessions = Sessions(1, pages.new_phone)
+    app = api.create_app(key="test", sessions=sessions)
+    async with app.router.lifespan_context(app):
+        lease = await sessions.create(60)
+        page = sessions.active[lease.id].env.page
+        await page.evaluate("""() => {
+            for (const id of ['source', 'target']) {
+                const el = document.createElement('textarea');
+                el.id = id;
+                document.body.append(el);
+            }
+        }""")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=f"http://test/v1/sessions/{lease.id}/",
+            headers={"Authorization": f"Bearer {lease.token}"},
+        ) as client:
+            for key, remaining in (("c", "hello"), ("x", "ho")):
+                (await client.put("clipboard", json={"text": "old"})).raise_for_status()
+                await page.evaluate("""() => {
+                    const el = document.getElementById('source');
+                    el.value = 'hello';
+                    el.focus();
+                    el.setSelectionRange(1, 4);
+                }""")
+                (await client.post("input", json={"type": "press", "keys": ["Control", key]})).raise_for_status()
+                assert await page.input_value("#source") == remaining
+                assert (await client.get("clipboard")).json()["text"] == "ell"
+                await page.evaluate("() => { const el = document.getElementById('target'); el.value = ''; el.focus() }")
+                (await client.post("input", json={"type": "press", "keys": ["Control", "v"]})).raise_for_status()
+                assert await page.input_value("#target") == "ell"

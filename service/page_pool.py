@@ -16,6 +16,9 @@ class _BrowserGroup:
 
     def __init__(self):
         self.users = 0
+        self.retiring = False
+        self.retired = asyncio.Event()
+        self.stop_failed = False
         self._lock = asyncio.Lock()
         self._driver = None
         self._context = None
@@ -46,6 +49,9 @@ class _BrowserGroup:
         try:
             if self._context is not None:
                 await self._context.browser.close()
+        except Exception:
+            # Driver shutdown below owns the browser process as well.
+            log.warning("Browser close failed, stopping its driver", exc_info=True)
         finally:
             await self._driver.stop()
             self._context = self._driver = None
@@ -69,7 +75,7 @@ class PagePool:
     def new_phone(self) -> MobileGymEnv:
         # The factory runs synchronously on the lease manager's event loop.
         for group in self.groups:
-            if group.users < self.pages_per_browser:
+            if not group.retiring and group.users < self.pages_per_browser:
                 break
         else:
             group = _BrowserGroup()
@@ -78,12 +84,26 @@ class PagePool:
         group.users += 1
         return phone
 
-    async def release(self, group: _BrowserGroup):
+    async def release(self, group: _BrowserGroup, *, failed_page: bool):
         group.users -= 1
+        if failed_page:
+            # A live orphan tab counts toward capacity until its browser exits.
+            # Preserve any sibling leases, but send new leases to a fresh group.
+            group.retiring = True
         if not group.users:
             # Never hand out a context that is shutting down.
             self.groups.remove(group)
-            await group.stop()
+            try:
+                await group.stop()
+            except BaseException:
+                group.stop_failed = True
+                raise
+            finally:
+                group.retired.set()
+        elif failed_page:
+            await group.retired.wait()
+            if group.stop_failed:
+                raise RuntimeError("Failed to retire browser with unclosed tabs")
 
 
 class _PagePhone(MobileGymEnv):
@@ -141,6 +161,12 @@ class _PagePhone(MobileGymEnv):
     async def close(self):
         if self._group is None:
             return
-        await self._drop_page()
-        group, self._group = self._group, None
-        await self._pool.release(group)
+        failed = False
+        try:
+            await self._drop_page()
+        except Exception:
+            failed = True
+            log.warning("Failed to close tab, retiring its browser", exc_info=True)
+        finally:
+            group, self._group = self._group, None
+            await self._pool.release(group, failed_page=failed)

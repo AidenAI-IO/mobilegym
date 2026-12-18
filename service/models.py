@@ -12,8 +12,11 @@ class RequestBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+MAX_LEASE_SEC = 600
+
+
 class Lease(RequestBody):
-    ttl_sec: int = Field(default=600, ge=1, le=3600)
+    ttl_sec: int = Field(default=MAX_LEASE_SEC, ge=1, le=MAX_LEASE_SEC)
 
 
 class SessionInfo(BaseModel):
