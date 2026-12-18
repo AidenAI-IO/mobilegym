@@ -796,6 +796,8 @@ class MobileGymEnv(BaseMobileEnv):
         self,
         app_ids: list[str] | None = None,
         timeout_ms: int = DEFAULT_RESET_TIMEOUT_MS,
+        *,
+        reuse_clean_page: bool = False,
     ) -> None:
         """Reset environment and start new episode.
 
@@ -815,6 +817,8 @@ class MobileGymEnv(BaseMobileEnv):
             app_ids: App IDs whose heavy data loaders should be preloaded.
                      None loads every registered loader; [] skips eager loading.
             timeout_ms: Total budget shared by reset, retries, and readiness.
+            reuse_clean_page: Preload without navigation if the caller guarantees
+                no interactions since allocation. Crash recovery still applies.
 
         A crashed page cannot be repaired by navigating it again, so a crash
         rebuilds the context and page once through restart() and resets the
@@ -827,6 +831,8 @@ class MobileGymEnv(BaseMobileEnv):
         deadline = time.monotonic() + max(1, timeout_ms) / 1000
         if not self._recovery_pending:
             try:
+                if reuse_clean_page:
+                    self._fresh = True
                 await self._reset_page(app_ids, timeout_ms, deadline)
                 return
             except Exception as e:

@@ -81,7 +81,12 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
         async with sessions.use(session_id, token) as session:
             yield session
 
+    async def acquire_reset(session_id: str, token: str = Depends(bearer)):
+        async with sessions.use(session_id, token, loading=True) as session:
+            yield session
+
     Phone = Annotated[Session, Depends(acquire, scope="function")]
+    ResetPhone = Annotated[Session, Depends(acquire_reset, scope="function")]
     path = "/v1/sessions/{session_id}"
 
     @app.get("/health")
@@ -155,15 +160,9 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
         return Response(status_code=204 if closed else 202)
 
     @app.post(path + "/reset", status_code=204)
-    async def reset(phone: Phone, body: Reset):
+    async def reset(phone: ResetPhone, body: Reset):
         try:
-            async with sessions.page_loads:
-                if phone.unused:
-                    # Allocation already reset this tab. Load any requested apps
-                    # without navigating away from the freshly isolated page.
-                    await phone.env.wait_ready(app_ids=body.app_ids)
-                else:
-                    await phone.env.reset(app_ids=body.app_ids)
+            await phone.env.reset(app_ids=body.app_ids, reuse_clean_page=phone.unused)
         except RuntimeError as exc:
             raise HTTPException(503, "Reset failed") from exc
         return Response(status_code=204)

@@ -16,7 +16,13 @@ A released or expired token cannot access the next phone.
 The service limits startup and reset to two simultaneous page loads by
 default. Other phones can still take actions and capture frames during a
 load. A reset immediately after allocation preloads the requested apps on
-the fresh page. Later resets clear state and reload the simulator.
+the fresh page. A lost page still triggers browser recovery. Later resets
+clear state and reload the simulator.
+
+Startup and reset allow 90 seconds for load admission, then up to 75 seconds
+for browser work. A queue timeout returns HTTP 503 with `Retry-After` and
+leaves an existing phone intact. Allow 185 seconds for the HTTP request to
+include possible cleanup and network latency.
 
 The simulator uses a separate storage namespace for each tab, including its
 app state and IndexedDB file system. The service forces `storageIsolation=tab`
@@ -105,7 +111,7 @@ import requests
 base = "http://127.0.0.1:9090/v1/sessions"
 key = os.environ["MOBILEGYM_API_KEY"]
 created = requests.post(base, headers={"Authorization": f"Bearer {key}"},
-                        json={"ttl_sec": 120}, timeout=95)
+                        json={"ttl_sec": 120}, timeout=185)
 created.raise_for_status()
 session = created.json()
 phone = f"{base}/{session['id']}"

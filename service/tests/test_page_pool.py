@@ -202,6 +202,31 @@ async def test_concurrent_recovery_replaces_only_the_lost_group(browsers, discon
     await sessions.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_first_reset_recovers_after_browser_disconnect(browsers, monkeypatch):
+    pool = leases()
+    app = api.create_app(key="test", sessions=pool)
+    async with app.router.lifespan_context(app):
+        lease = await pool.create(60)
+        env = pool.active[lease.id].env
+        original = env.page
+        browsers[0].is_connected.return_value = False
+        original.is_closed.return_value = True
+
+        async def ready(self, *, app_ids, timeout_ms):
+            if self.page is original:
+                raise RuntimeError("Target page, context or browser has been closed")
+            assert app_ids == ["clock"]
+
+        monkeypatch.setattr(MobileGymEnv, "_wait_ready", ready)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/v1/sessions/{lease.id}/reset", json={"app_ids": ["clock"]},
+                                         headers={"Authorization": f"Bearer {lease.token}"})
+        assert response.status_code == 204
+        assert env.page is not original and len(browsers) == 2
+        assert pool.active[lease.id].env is env
+
+
 @pytest.mark.parametrize("setting,value", [("MOBILEGYM_ISOLATION", "unknown"), ("MOBILEGYM_PAGES_PER_BROWSER", "0")])
 def test_invalid_pool_configuration_fails_before_startup(monkeypatch, setting, value):
     monkeypatch.setenv("MOBILEGYM_API_KEY", "local")

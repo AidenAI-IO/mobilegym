@@ -60,12 +60,11 @@ async def test_owner_and_action_isolation(api):
     one.step.assert_awaited_once()
     two.step.assert_not_awaited()
     assert (await c.post(b + "/reset", headers=hb, json={"app_ids": ["clock"]})).status_code == 204
-    two.wait_ready.assert_awaited_once_with(app_ids=["clock"])
-    two.reset.assert_awaited_once_with(app_ids=[])
+    two.reset.assert_awaited_with(app_ids=["clock"], reuse_clean_page=True)
     assert (await c.post(b + "/reset", headers=hb, json={"app_ids": ["clock"]})).status_code == 204
-    two.reset.assert_awaited_with(app_ids=["clock"])
+    two.reset.assert_awaited_with(app_ids=["clock"], reuse_clean_page=False)
     assert (await c.post(a + "/reset", headers=ha, json={})).status_code == 204
-    one.wait_ready.assert_not_awaited()
+    one.reset.assert_awaited_with(app_ids=[], reuse_clean_page=False)
     assert one.reset.await_count == 2
     assert (await c.delete(a, headers=ha)).status_code == 204
     one.close.assert_awaited_once()
@@ -110,6 +109,37 @@ async def test_opening_and_closing_count_against_capacity(api, monkeypatch, slow
         assert (await closing).status_code == 204
     await asyncio.wait_for(asyncio.gather(*pool.closing), 1)
     await allocate(c)
+
+
+@pytest.mark.asyncio
+async def test_load_queue_has_its_own_deadline_and_preserves_unused_lease(api, monkeypatch):
+    client, pool = api
+    path, auth = await allocate(client)
+    session = next(iter(pool.active.values()))
+    pool.page_loads = asyncio.Semaphore(1)
+    monkeypatch.setattr("service.sessions.LOAD_QUEUE_TIMEOUT_SEC", 0.04)
+    async with pool.page_loads:
+        rejected = await client.post("/v1/sessions", headers=headers("service"), json={})
+        assert rejected.status_code == 503 and pool.available == 1
+        rejected = await client.post(path + "/reset", headers=auth, json={})
+        assert rejected.status_code == 503 and rejected.headers["retry-after"] == "1"
+    assert session.unused and not session.busy and session.id in pool.active
+    session.env.close.assert_not_awaited()
+    session.env.reset.assert_awaited_once_with(app_ids=[])
+
+    monkeypatch.setattr("service.sessions.LOAD_QUEUE_TIMEOUT_SEC", 2)
+    monkeypatch.setattr("service.sessions.OPERATION_TIMEOUT_SEC", 0.05)
+    async with pool.page_loads:
+        creating = asyncio.create_task(allocate(client))
+        resetting = asyncio.create_task(client.post(path + "/reset", headers=auth, json={}))
+        async with asyncio.timeout(1):
+            while not pool.opening or not session.busy:
+                await asyncio.sleep(0.001)
+        await asyncio.sleep(0.1)
+        assert not resetting.done() and not creating.done()
+    await creating
+    assert (await resetting).status_code == 204
+    session.env.reset.assert_awaited_with(app_ids=[], reuse_clean_page=True)
 
 
 @pytest.mark.asyncio
