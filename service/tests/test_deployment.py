@@ -22,6 +22,15 @@ def host(tmp_path):
             echo "docker $* tag=$MOBILEGYM_IMAGE_TAG" >> "$TRACE"
             case "$*" in
               "login "*) cat >/dev/null ;;
+              "buildx imagetools inspect "*)
+                 case "$4" in
+                   *-web:*) digest="$WEB_DIGEST" ;;
+                   *) digest="$API_DIGEST" ;;
+                 esac
+                 if [ "$digest" = absent ]; then echo "$4: not found" >&2; exit 1; fi
+                 echo "Digest: $digest" ;;
+              "buildx imagetools create "*)
+                 if [ "$5" = "$FAIL_TAG" ] && [ ! -f failed ]; then touch failed; exit 42; fi ;;
               *"ps -q api") echo api ;;
               *"ps -q web") echo web ;;
               inspect*Config.Image*) echo "repo-$4:$OLD healthy" ;;
@@ -58,10 +67,39 @@ def host(tmp_path):
     return run
 
 
+@pytest.mark.parametrize("failure", ["web", "api", ""])
+def test_promote_restores_both_digests_only_after_failure(host, failure):
+    web, api = "sha256:" + "b" * 64, "sha256:" + "c" * 64
+    code, log = host(SERVICE / "promote-images.sh", WEB_DIGEST=web, API_DIGEST=api,
+                     IMAGE_PREFIX="reg/phone", GITHUB_SHA=SHA, FAIL_TAG=f"reg/phone-{failure}:latest")
+    assert code == (42 if failure else 0)
+    assert log.index("inspect reg/phone-api:latest") < log.index("imagetools create")
+    for target, digest in (("web", web), ("api", api)):
+        source = f"@{digest}" if failure else f":{SHA}"
+        assert f"--tag reg/phone-{target}:latest reg/phone-{target}{source}" in log
+    if not failure:
+        assert log.count("imagetools create") == 2
+
+
+def test_promote_first_release_retries_a_missing_pair_and_rejects_unknown_digest(host):
+    script = SERVICE / "promote-images.sh"
+    settings = dict(IMAGE_PREFIX="reg/phone", GITHUB_SHA=SHA, FAIL_TAG="reg/phone-api:latest")
+    code, log = host(script, WEB_DIGEST="absent", API_DIGEST="absent", **settings)
+    assert code and log.count(f"reg/phone-api:{SHA}") == 2 and log.count(f"reg/phone-web:{SHA}") == 2
+    code, log = host(script, WEB_DIGEST="invalid", API_DIGEST="absent", **settings)
+    assert code and "imagetools create" not in log
+
+
 @pytest.mark.parametrize("busy", ["1", "offline"])
 def test_failed_drain_resumes_without_replacing(host, busy):
     code, log = host(BUSY=busy)
-    assert code and "DELETE" in log and " up " not in log
+    assert code and "DELETE" in log and " up " not in log and "docker stop" not in log
+
+
+def test_stops_the_drained_api_before_creating_replacements(host):
+    code, log = host()
+    assert not code
+    assert log.index("POST") < log.index("docker stop --time 45 api") < log.index(" up ")
 
 
 def test_host_recovery_can_replace_unreachable_api(host):

@@ -113,9 +113,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Update latest after deployment verification
-        run: |
-          for target in web api; do
-            image="$IMAGE_PREFIX-$target"
-            docker buildx imagetools create --tag "$image:latest" "$image:$GITHUB_SHA"
-          done
+        run: bash service/promote-images.sh
