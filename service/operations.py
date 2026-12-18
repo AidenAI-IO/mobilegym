@@ -82,6 +82,13 @@ class Clock(RequestBody):
     type: Literal["clock"]
 
 
+def dial_digits(url: str) -> str:
+    digits = "".join(c for c in unquote(url[4:]) if c not in " -().")
+    if not digits or any(c not in "0123456789*#" for c in digits):
+        raise ValueError("Unsupported telephone number. The dial pad supports digits, * and #.")
+    return digits
+
+
 class Launch(RequestBody):
     type: Literal["open_app"]
     app: Text | None = None
@@ -93,6 +100,8 @@ class Launch(RequestBody):
             raise ValueError("Provide an application or a URL")
         if self.url and urlsplit(self.url).scheme not in {"http", "https", "mailto", "sms", "tel"}:
             raise ValueError("Unsupported URL scheme")
+        if self.url and urlsplit(self.url).scheme == "tel":
+            dial_digits(self.url)
         return self
 
 
@@ -208,12 +217,18 @@ async def launch(env, body):
             keys = page.locator('button[class*="dialpad-key-height"] > :first-child')
             await keys.first.wait_for(timeout=3000)
             labels = await keys.evaluate_all("els => els.map(e => e.textContent.trim() || e.alt)")
-            for digit in unquote(body.url[4:]):
-                if digit not in "0123456789*#":
-                    continue
-                if digit not in labels:
-                    return {"error": {"code": "module_unavailable", "message": "Dial pad key unavailable"}}
+            digits = dial_digits(body.url)
+            if any(digit not in labels for digit in digits):
+                return {"error": {"code": "module_unavailable", "message": "Dial pad key unavailable"}}
+            display = page.locator("[data-dialpad-digits]")
+            await display.evaluate("""el => {
+                const backspace = el.nextElementSibling;
+                for (const _ of el.dataset.dialpadDigits) backspace.click();
+            }""")
+            for digit in digits:
                 await keys.nth(labels.index(digit)).evaluate("el => el.parentElement.click()")
+            if await display.get_attribute("data-dialpad-digits") != digits:
+                return {"error": {"code": "module_unavailable", "message": "Dial pad number mismatch"}}
             return {"method": "dial"}
         if target:
             await page.evaluate("""([id, intent]) => {

@@ -11,6 +11,8 @@ COPY system/ system/
 COPY os/ os/
 COPY assets/ assets/
 COPY public/ public/
+# Use the same asset mirror as the demo, or provide a private mirror at build time.
+ARG VITE_CDN_BASE=https://cdn.mobilegym.dev
 RUN npm run build
 RUN mkdir -p node_modules/.vite-temp && chown node:node node_modules/.vite-temp
 USER node

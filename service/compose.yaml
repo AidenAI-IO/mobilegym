@@ -9,6 +9,7 @@ services:
       target: web
       args:
         NODE_IMAGE: ${MOBILEGYM_NODE_IMAGE:-node:22-bookworm-slim}
+        VITE_CDN_BASE: ${VITE_CDN_BASE:-https://cdn.mobilegym.dev}
     # Chromium upgrades the bare "web" host to HTTPS.
     networks:
       default:

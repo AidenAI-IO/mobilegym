@@ -213,6 +213,9 @@ async def test_os_operations_validate_before_mutation_and_use_phone_token(api):
         {"type": "contacts_query", "limit": 0},
         {"type": "open_app", "url": "file:///etc/hosts"},
         {"type": "open_app", "app": "Clock", "url": "tel:123"},
+        {"type": "open_app", "url": "tel:+15551234"},
+        {"type": "open_app", "url": "tel:%2B15551234"},
+        {"type": "open_app", "url": "tel:---"},
         {"type": "notification_send", "title": "Hi", "script": "unexpected"},
     ):
         assert (await c.post(a + "/os", headers=auth, json=invalid)).status_code == 422

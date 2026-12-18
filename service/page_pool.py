@@ -11,6 +11,23 @@ from bench_env.env import MobileGymEnv
 log = logging.getLogger(__name__)
 
 
+class ServicePhone(MobileGymEnv):
+    """Give only the private Compose preview a localhost origin for service workers."""
+
+    def __init__(self, *, url: str, **kwargs):
+        parts = urlsplit(url)
+        self._compose_preview = (parts.scheme, parts.netloc) == ("http", "mobilegym-web:4173")
+        if self._compose_preview:
+            url = parts._replace(netloc="mobilegym-web.localhost:4173").geturl()
+        super().__init__(url=url, **kwargs)
+
+    def get_launch_args(self, headless, proxy=None, browser_type="chromium"):
+        args = super().get_launch_args(headless, proxy, browser_type)
+        if self._compose_preview and browser_type == "chromium":
+            args["args"].append("--host-resolver-rules=MAP mobilegym-web.localhost:4173 mobilegym-web:4173")
+        return args
+
+
 class _BrowserGroup:
     """One driver, browser and context. Only cold starts need serialization."""
 
@@ -106,7 +123,7 @@ class PagePool:
                 raise RuntimeError("Failed to retire browser with unclosed tabs")
 
 
-class _PagePhone(MobileGymEnv):
+class _PagePhone(ServicePhone):
     """Keep crash recovery in the pool, including after a browser disconnect."""
 
     def __init__(self, pool: PagePool, group: _BrowserGroup):

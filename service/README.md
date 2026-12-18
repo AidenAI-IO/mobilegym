@@ -38,7 +38,16 @@ curl -fsS http://127.0.0.1:9090/health
 Compose starts an internal web preview and a single API worker. Only the API
 is published on host loopback. The API reaches the preview over the private
 Compose network at `http://mobilegym-web:4173`. Each container can restart
-independently. The API container health check also probes the preview. Set `MOBILEGYM_PORT` to change the host port
+independently. Inside Chromium, the service maps `mobilegym-web.localhost:4173`
+to that preview. This gives the simulator a secure context for service workers
+without publishing another port. The API health check also probes the preview.
+
+The web image uses the upstream demo asset mirror at `https://cdn.mobilegym.dev`.
+Set the build argument `VITE_CDN_BASE` to use a mirror of the `mobilegym-data`
+tree, then rebuild the web image. Changing the environment of a running
+container does not change the bundled URLs. See the [dataset guide](../docs/getting-started.md).
+
+Set `MOBILEGYM_PORT` to change the host port
 and `MOBILEGYM_CAPACITY` to change the phone limit. For access
 from another machine, use a private tunnel or a TLS proxy with access controls.
 Set `MOBILEGYM_ACTION_DELAY_SEC` before startup to adjust the settling delay
@@ -196,7 +205,9 @@ times. Queries return RFC 3339 times in the simulated browser time zone.
 `clock` returns the simulated Unix time in milliseconds. `notification_send`
 delivers immediately. Clients own any scheduling. `open_app` accepts a name
 or one HTTP, HTTPS, tel, mailto or SMS URL. Telephone URLs open the dial pad
-without placing a call. Inspect the returned `error` for missing records or
+without placing a call and replace any previously entered digits. Spaces,
+parentheses, dots and hyphens are ignored. Unsupported characters such as
+`+` return HTTP 422 before the dial pad changes. Inspect the returned `error` for missing records or
 unavailable applications. See OpenAPI for request fields.
 
 ## Seed a phone
@@ -223,7 +234,9 @@ can persist.
 Every push to `main` runs `.github/workflows/phone-service-deploy.yml`. It
 publishes `ghcr.io/aidenai-io/mobilegym-web` and `ghcr.io/aidenai-io/mobilegym-api`
 tagged with the commit SHA. The workflow promotes the pair to `latest` only
-after a successful deployment. The API image reports that commit in
+after a successful deployment. A failed promotion attempts to restore both
+previous digests. On the first release, when no previous pair exists, it
+retries both verified images and reports the failure. The API image reports that commit in
 `GET /health` as `commit`, so clients can record which simulator produced a result.
 
 The deploy job runs on a GitHub-hosted runner and connects to a restricted
@@ -244,7 +257,8 @@ Docker config and runs the root-owned copy of `service/deploy.sh`.
    `MOBILEGYM_DRAIN_TIMEOUT_SEC` (default 1800 seconds), fail the job and
    call `DELETE /v1/drain` to reopen the original service. Stop persistent
    clients before retrying.
-4. Replace both containers and check the commit returned by `/health`.
+4. Stop the idle API immediately while the drain is active. Replace both
+   containers and check the commit returned by `/health`.
    Expect a brief interruption during replacement. If startup or version
    verification fails, attempt to restore the previous pair by local image ID,
    even when a mutable tag has moved.

@@ -209,6 +209,10 @@ async def test_real_tabs_keep_storage_separate_across_reset_and_reallocation():
     try:
         a, b = await asyncio.gather(lease(), lease())
         assert a.env.page.context is b.env.page.context
+        assert await a.env.page.evaluate("""async () => {
+            const worker = await navigator.serviceWorker.register('/map-sw.js');
+            return isSecureContext && worker.scope === location.origin + '/';
+        }""")
         await asyncio.gather(store(a, "one"), store(b, "two"))
         assert await read(a) == ["one", "one"]
         assert await read(b) == ["two", "two"]
@@ -259,3 +263,36 @@ async def test_copy_and_cut_round_trip_through_phone_clipboard():
                 await page.evaluate("() => { const el = document.getElementById('target'); el.value = ''; el.focus() }")
                 (await client.post("input", json={"type": "press", "keys": ["Control", "v"]})).raise_for_status()
                 assert await page.input_value("#target") == "ell"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("MOBILEGYM_TEST_WEB_URL"), reason="requires a running simulator web server")
+async def test_repeated_dial_replaces_the_number_and_rejects_international_prefixes():
+    sessions = Sessions(1, lambda: page_pool.ServicePhone(
+        url=os.environ["MOBILEGYM_TEST_WEB_URL"], headless=True, verbose=False, delay_after_action=0,
+    ))
+    app = api.create_app(key="test", sessions=sessions)
+    async with app.router.lifespan_context(app):
+        lease = await sessions.create(60)
+        page = sessions.active[lease.id].env.page
+        assert await page.evaluate("() => isSecureContext && !!navigator.serviceWorker")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=f"http://test/v1/sessions/{lease.id}/",
+            headers={"Authorization": f"Bearer {lease.token}"},
+        ) as client:
+            display = page.locator("[data-dialpad-digits]")
+            for number, expected in (("123", "123"), ("4-5%206", "456")):
+                response = await client.post("os", json={"type": "open_app", "url": f"tel:{number}"})
+                assert response.json() == {"method": "dial"}
+                assert await display.get_attribute("data-dialpad-digits") == expected
+            for prefix in ("+", "%2B"):
+                response = await client.post("os", json={"type": "open_app", "url": f"tel:{prefix}123"})
+                assert response.status_code == 422
+                assert await display.get_attribute("data-dialpad-digits") == "456"
+
+
+def test_secure_context_exception_is_restricted_to_the_compose_origin():
+    for url in ("http://mobilegym-web:41730", "http://mobilegym-web:4173.example.org", "http://other"):
+        phone = page_pool.ServicePhone(url=url)
+        assert phone.url == url
+        assert not any("host-resolver-rules" in arg for arg in phone.get_launch_args(True)["args"])

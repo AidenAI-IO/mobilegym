@@ -23,7 +23,7 @@ from .models import (
     PhoneInput, Reset, SessionInfo, StartContact, StatePatch, to_action,
 )
 from .operations import Operation, operate
-from .page_pool import PagePool
+from .page_pool import PagePool, ServicePhone
 from .sessions import Session, Sessions
 
 
@@ -303,7 +303,7 @@ def from_env() -> FastAPI:
         )
         new_phone = pool.new_phone
     elif isolation == "browsers":
-        new_phone = partial(MobileGymEnv, url=url, headless=True, verbose=False, delay_after_action=delay)
+        new_phone = partial(ServicePhone, url=url, headless=True, verbose=False, delay_after_action=delay)
     else:
         raise ValueError("MOBILEGYM_ISOLATION must be pages or browsers")
 
