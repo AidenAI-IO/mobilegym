@@ -11,12 +11,14 @@ from typing import Callable
 from uuid import uuid4
 
 from fastapi import HTTPException
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import MobileGymEnv
-from .models import CreatedSession, SessionInfo
+from .models import MAX_LEASE_SEC, CreatedSession, SessionInfo
 
 log = logging.getLogger(__name__)
 CLOSE_WAIT_SEC = 15
+OPERATION_TIMEOUT_SEC = 75
 
 
 @dataclass
@@ -28,9 +30,12 @@ class Session:
     expires_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     busy: bool = False
 
-    def renew(self, ttl: int) -> SessionInfo:
-        self.deadline = time.monotonic() + ttl
-        self.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+    def renew(self, ttl: int, *, limit: float | None = None) -> SessionInfo:
+        now = time.monotonic()
+        self.deadline = now + ttl
+        if limit is not None:
+            self.deadline = min(self.deadline, limit)
+        self.expires_at = datetime.now(timezone.utc) + timedelta(seconds=self.deadline - now)
         return self.info()
 
     def info(self) -> SessionInfo:
@@ -46,18 +51,43 @@ class Sessions:
         self.active: dict[str, Session] = {}
         self.opening = 0
         self.closing: set[asyncio.Task] = set()
+        # Set before a deployment replaces this process. Existing leases continue.
+        self.drain_until = 0.0
+        self._renew_until = 0.0
+
+    @property
+    def draining(self) -> bool:
+        return time.monotonic() < self.drain_until
+
+    def drain(self):
+        now = time.monotonic()
+        if now >= self.drain_until:
+            # Refreshing the drain heartbeat must never extend existing leases.
+            self._renew_until = now + MAX_LEASE_SEC
+        self.drain_until = now + 60
+
+    def renew(self, session: Session, ttl: int) -> SessionInfo:
+        return session.renew(ttl, limit=self._renew_until if self.draining else None)
+
+    @property
+    def available(self) -> int:
+        if self.draining:
+            return 0
+        return max(0, self.capacity - len(self.active) - self.opening - len(self.closing))
 
     async def create(self, ttl: int) -> CreatedSession:
+        if self.draining:
+            raise HTTPException(503, "Service is draining for a restart", headers={"Retry-After": "30"})
         # Reserve before the first await, including while Chromium is starting.
-        if len(self.active) + self.opening + len(self.closing) >= self.capacity:
+        if not self.available:
             raise HTTPException(429, "No available phones", headers={"Retry-After": "1"})
         session = Session(self.factory())
         self.opening += 1
         try:
-            async with asyncio.timeout(75):
+            async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
                 await session.env.start()
                 await session.env.reset(app_ids=[])
-            info = session.renew(ttl)
+            info = self.renew(session, ttl)
             self.active[session.id] = session
             return CreatedSession(**info.model_dump(), token=session.token)
         except BaseException:
@@ -76,17 +106,27 @@ class Sessions:
             raise HTTPException(409, "Phone is busy")
         session.busy = True
         try:
-            async with asyncio.timeout(75):
+            async with asyncio.timeout(OPERATION_TIMEOUT_SEC):
                 yield session
+        except (TimeoutError, PlaywrightTimeoutError, asyncio.CancelledError):
+            # Cancelling evaluate() cannot stop JavaScript already running in the
+            # page. Remove the route before admitting another operation.
+            if session.id in self.active:
+                self._start_close(session)
+            raise
         finally:
             session.busy = False
 
-    async def close(self, session: Session) -> bool:
+    def _start_close(self, session: Session) -> asyncio.Task:
         # Remove the route first. Cancellation of a request must not cancel cleanup.
         self.active.pop(session.id, None)
         task = asyncio.create_task(session.env.close())
         self.closing.add(task)
         task.add_done_callback(self._closed)
+        return task
+
+    async def close(self, session: Session) -> bool:
+        task = self._start_close(session)
         # Bound only the HTTP wait. A slow browser still occupies its slot.
         done, _ = await asyncio.wait({task}, timeout=CLOSE_WAIT_SEC)
         if not done:

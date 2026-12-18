@@ -1,11 +1,16 @@
 """Virtual phone endpoints. Run one worker per instance."""
 
 import asyncio
+import hashlib
+import json
+import math
 import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Annotated
+from functools import partial
+from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -13,7 +18,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import MobileGymEnv
-from .models import CreatedSession, Lease, OpenApp, PhoneAction, Reset, SessionInfo, to_action
+from .models import (
+    CancelContact, Clipboard, Contact, CreatedSession, KeyboardText, KeyPress, Lease, OpenApp, PhoneAction,
+    PhoneInput, Reset, SessionInfo, StartContact, StatePatch, to_action,
+)
+from .operations import Operation, operate
+from .page_pool import PagePool, ServicePhone
 from .sessions import Session, Sessions
 
 
@@ -23,9 +33,20 @@ def bearer(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBear
     return auth.credentials
 
 
-def create_app(*, key: str, sessions: Sessions) -> FastAPI:
+def scroll_lab_digest() -> str:
+    """Hash the ordered text used by clients to generate Scroll Lab tasks."""
+    source = Path(__file__).resolve().parents[1] / "apps/ScrollLab/data/defaults.json"
+    rows = json.loads(source.read_text(encoding="utf-8"))["items"]
+    texts = [{"title": row["title"]["zh"], "preview": row["preview"]["zh"]} for row in rows]
+    return hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()
+
+
+def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab_sha256: str = "") -> FastAPI:
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ValueError("Set MOBILEGYM_API_KEY to a nonempty ASCII token without spaces")
+
+    if deploy_key and (not deploy_key.isascii() or any(c.isspace() for c in deploy_key) or deploy_key == key):
+        raise ValueError("Set MOBILEGYM_DEPLOY_KEY to a separate ASCII token without spaces")
 
     @asynccontextmanager
     async def lifespan(app):
@@ -65,12 +86,53 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "api_version": 1}
+        # The image build records its Git commit so clients can attribute results.
+        return {
+            "status": "ok", "api_version": 1,
+            "commit": os.getenv("MOBILEGYM_COMMIT") or "unknown",
+            "draining": sessions.draining,
+        }
 
-    @app.post("/v1/sessions", status_code=201)
-    async def create(body: Lease, token: str = Depends(bearer)) -> CreatedSession:
+    def service_owner(token: str = Depends(bearer)):
         if not secrets.compare_digest(key, token):
             raise HTTPException(403, "Invalid service key")
+
+    def usage():
+        return {
+            "capacity": sessions.capacity,
+            "active": len(sessions.active),
+            "opening": sessions.opening,
+            "closing": len(sessions.closing),
+            "failed_cleanup": sum(task.done() for task in sessions.closing),
+            "available": sessions.available,
+            "draining": sessions.draining,
+        }
+
+    @app.get("/v1/capacity", dependencies=[Depends(service_owner)])
+    async def capacity():
+        result = usage()
+        if scroll_lab_sha256:
+            result["scroll_lab_sha256"] = scroll_lab_sha256
+        return result
+
+    def deployer(token: str = Depends(bearer)):
+        if not deploy_key or not secrets.compare_digest(deploy_key, token):
+            raise HTTPException(403, "Deployment access required")
+
+    @app.post("/v1/drain", dependencies=[Depends(deployer)])
+    async def drain():
+        # The deployer refreshes the deadline until replacement. If the job
+        # disappears, the old service automatically resumes accepting phones.
+        sessions.drain()
+        return usage()
+
+    @app.delete("/v1/drain", dependencies=[Depends(deployer)])
+    async def resume():
+        sessions.drain_until = 0
+        return usage()
+
+    @app.post("/v1/sessions", status_code=201, dependencies=[Depends(service_owner)])
+    async def create(body: Lease) -> CreatedSession:
         try:
             return await sessions.create(body.ttl_sec)
         except RuntimeError as exc:
@@ -82,7 +144,7 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
 
     @app.post(path + "/renew")
     async def renew(phone: Phone, body: Lease) -> SessionInfo:
-        return phone.renew(body.ttl_sec)
+        return sessions.renew(phone, body.ttl_sec)
 
     @app.delete(path, status_code=204, responses={202: {"description": "Cleanup still running"}})
     async def release(phone: Phone):
@@ -103,18 +165,116 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
     @app.get(path + "/state")
     async def state(phone: Phone):
         try:
-            return await phone.env.get_state()
+            snapshot = await phone.env.get_state()
+            # These transient controls live in React, outside the persisted app stores.
+            ui = await phone.env.page.evaluate("""() => {
+                const visible = selector => Array.from(document.querySelectorAll(selector))
+                    .find(el => el.getClientRects().length > 0);
+                const pad = visible('[data-dialpad-digits]');
+                const watch = visible('[data-stopwatch-running]');
+                const result = {};
+                if (pad) result.dialpad = {digits: pad.dataset.dialpadDigits};
+                if (watch) result.stopwatch = {
+                    running: watch.dataset.stopwatchRunning === 'true',
+                    laps: Number(watch.dataset.stopwatchLaps),
+                };
+                return result;
+            }""")
+            return {**snapshot, "ui": ui}
         except RuntimeError as exc:
             raise HTTPException(503, "State unavailable") from exc
+
+    @app.patch(path + "/state", status_code=204)
+    async def patch_state(phone: Phone, body: StatePatch):
+        # Pass data as an argument to a fixed script. A failed write must be
+        # visible to the caller before it opens the foreground application.
+        await phone.env.page.evaluate(
+            """async ({files, ...patch}) => {
+                if (patch.apps || patch.os) await window.__SIM__.setState(patch);
+                for (const file of files ?? []) {
+                    await window.__SIM_FS__.write(file.path, file.content, {mimeType: file.mime_type});
+                }
+            }""",
+            {key: value for key, value in body.model_dump().items() if value},
+        )
+        return Response(status_code=204)
+
+    @app.post(path + "/os")
+    async def os_operation(phone: Phone, body: Operation):
+        return await operate(phone.env, body)
+
+    @app.get(path + "/clipboard")
+    async def clipboard(phone: Phone) -> Clipboard:
+        text = await phone.env.page.evaluate("() => window.__OS__.clipboard.getText() ?? ''")
+        return Clipboard(text=text)
+
+    @app.put(path + "/clipboard", status_code=204)
+    async def write_clipboard(phone: Phone, body: Clipboard):
+        await phone.env.page.evaluate("text => window.__OS__.clipboard.copyText(text, 'remote')", body.text)
+        return Response(status_code=204)
+
+    @app.post(path + "/input", status_code=204)
+    async def send_input(phone: Phone, body: PhoneInput):
+        page = phone.env.page
+        if isinstance(body, (StartContact, Contact, CancelContact)):
+            accepted = await page.evaluate(
+                """({type, point, activation}) => {
+                    const css = p => p && ({x: innerWidth*p[0]/1000, y: innerHeight*p[1]/1000});
+                    return window.__SIM_INPUT__.contact(type, css(point), css(activation));
+                }""", body.model_dump(),
+            )
+            if not accepted:
+                raise HTTPException(409, "Invalid drag sequence")
+        elif isinstance(body, KeyboardText):
+            await page.keyboard.type(body.text)
+        elif isinstance(body, KeyPress):
+            # Keep all three clipboard shortcuts local to this phone. Native
+            # clipboard events would otherwise use Chromium's shared clipboard.
+            shortcut = body.keys[-1].lower() if "Control" in body.keys else ""
+            if shortcut in ("c", "x"):
+                await page.evaluate("""cut => {
+                    const el = document.activeElement;
+                    const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+                    if (field && (el.type === 'password' || el.selectionStart == null)) return;
+                    const text = field ? el.value.slice(el.selectionStart, el.selectionEnd)
+                                       : window.getSelection()?.toString();
+                    if (!text) return;
+                    if (cut && (field ? el.readOnly || el.disabled : !el?.isContentEditable)) return;
+                    window.__OS__.clipboard.copyText(text, 'remote');
+                    if (cut) document.execCommand('delete');
+                }""", shortcut == "x")
+            elif shortcut == "v":
+                text = (await clipboard(phone)).text
+                if text:
+                    await page.keyboard.insert_text(text)
+            else:
+                await page.keyboard.press("+".join(body.keys))
+        else:
+            await page.evaluate("""() => {
+                const os = window.__OS__;
+                if (os.shade?.isOpen?.()) os.shade.close();
+                else if (os.keyboard?.isVisible?.()) os.keyboard.hide();
+            }""")
+        return Response(status_code=204)
 
     @app.get(path + "/route")
     async def route(phone: Phone):
         return await phone.env.get_route()
 
+    @app.get(path + "/scroll")
+    async def scroll(phone: Phone):
+        offset = await phone.env.page.evaluate(
+            """() => document.querySelector('[data-scroll-container="main"]')?.scrollTop ?? null"""
+        )
+        return {"scroll_top": offset}
+
     jpeg = {200: {"content": {"image/jpeg": {}}}}
 
-    @app.get(path + "/screenshot", response_class=Response, responses=jpeg)
-    async def screenshot(phone: Phone):
+    @app.get(path + "/screenshot", response_class=Response,
+             responses={200: {"content": {"image/jpeg": {}, "image/png": {}}}})
+    async def screenshot(phone: Phone, format: Literal["jpeg", "png"] = "jpeg"):
+        if format == "png":
+            return Response(await phone.env.page.screenshot(type="png"), media_type="image/png")
         data = await phone.env.page.screenshot(type="jpeg", quality=80)
         return Response(data, media_type="image/jpeg")
 
@@ -130,9 +290,26 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
 
 def from_env() -> FastAPI:
     url = os.getenv("MOBILEGYM_WEB_URL", "http://127.0.0.1:4173")
-    capacity = int(os.getenv("MOBILEGYM_CAPACITY", "2"))
+    capacity = int(os.getenv("MOBILEGYM_CAPACITY", "8"))
+    isolation = os.getenv("MOBILEGYM_ISOLATION", "pages")
 
-    def new_phone():
-        return MobileGymEnv(url=url, headless=True, verbose=False)
+    delay = float(os.getenv("MOBILEGYM_ACTION_DELAY_SEC", "0.8"))
+    if not math.isfinite(delay) or delay < 0:
+        raise ValueError("MOBILEGYM_ACTION_DELAY_SEC must be finite and nonnegative")
 
-    return create_app(key=os.getenv("MOBILEGYM_API_KEY", ""), sessions=Sessions(capacity, new_phone))
+    if isolation == "pages":
+        pool = PagePool(
+            url=url, delay=delay, pages_per_browser=int(os.getenv("MOBILEGYM_PAGES_PER_BROWSER", "4")),
+        )
+        new_phone = pool.new_phone
+    elif isolation == "browsers":
+        new_phone = partial(ServicePhone, url=url, headless=True, verbose=False, delay_after_action=delay)
+    else:
+        raise ValueError("MOBILEGYM_ISOLATION must be pages or browsers")
+
+    return create_app(
+        key=os.getenv("MOBILEGYM_API_KEY", ""),
+        deploy_key=os.getenv("MOBILEGYM_DEPLOY_KEY", ""),
+        sessions=Sessions(capacity, new_phone),
+        scroll_lab_sha256=scroll_lab_digest(),
+    )

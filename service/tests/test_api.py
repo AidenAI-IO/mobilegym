@@ -2,11 +2,12 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 import pytest_asyncio
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import ActionType, MobileGymEnv
 from service.api import create_app
@@ -27,7 +28,7 @@ async def allocate(client, ttl=60):
 @pytest_asyncio.fixture
 async def api():
     pool = Sessions(2, AsyncMock)
-    app = create_app(key="service", sessions=pool)
+    app = create_app(key="service", sessions=pool, deploy_key="deploy")
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
             yield c, pool
@@ -164,3 +165,203 @@ async def test_page_failure_still_stops_driver_and_failed_stop_holds_slot():
     env._pw.stop.assert_awaited_once()
     assert len(pool.closing) == 1
     await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_state_patch_validates_all_files_before_writing(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    file = {"path": "/sdcard/Documents/readme.txt", "content": "Hello"}
+    for files in ([file, file], [file, {**file, "path": "/sdcard/../test"}]):
+        result = await c.patch(path + "/state", json={"files": files}, headers=auth)
+        assert result.status_code == 422
+    env.page.evaluate.assert_not_awaited()
+    result = await c.patch(path + "/state", json={"files": [file]}, headers=auth)
+    assert result.status_code == 204
+    assert env.page.evaluate.await_args.args[1]["files"] == [{**file, "mime_type": "text/plain"}]
+
+
+@pytest.mark.asyncio
+async def test_keyboard_paste_uses_only_the_owned_phone_clipboard(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    _, other = await allocate(c)
+    page = next(iter(pool.active.values())).env.page
+    page.evaluate.return_value = "café"
+    assert (await c.get(path + "/clipboard", headers=other)).status_code == 404
+    for keys in (["Control", "x", "v"], ["Control+v"]):
+        r = await c.post(path + "/input", headers=auth, json={"type": "press", "keys": keys})
+        assert r.status_code == 422
+    for keys in (["v", "Control"], ["Control", "Shift", "V"]):
+        page.keyboard.insert_text.reset_mock()
+        r = await c.post(path + "/input", headers=auth, json={"type": "press", "keys": keys})
+        assert r.status_code == 204
+        page.keyboard.insert_text.assert_awaited_once_with("café")
+    page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_os_operations_validate_before_mutation_and_use_phone_token(api):
+    c, pool = api
+    a, auth = await allocate(c)
+    _, other = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    create = {"type": "calendar_create", "title": "Meeting", "start_ts": 10, "end_ts": 20}
+    assert (await c.post(a + "/os", headers=other, json=create)).status_code == 404
+    for invalid in (
+        {**create, "end_ts": 9},
+        {"type": "contacts_query", "limit": 0},
+        {"type": "open_app", "url": "file:///etc/hosts"},
+        {"type": "open_app", "app": "Clock", "url": "tel:123"},
+        {"type": "open_app", "url": "tel:+15551234"},
+        {"type": "open_app", "url": "tel:%2B15551234"},
+        {"type": "open_app", "url": "tel:---"},
+        {"type": "notification_send", "title": "Hi", "script": "unexpected"},
+    ):
+        assert (await c.post(a + "/os", headers=auth, json=invalid)).status_code == 422
+    env.page.evaluate.assert_not_awaited()
+    env.page.evaluate.side_effect = [[{"id": "existing"}], None]
+    result = await c.post(a + "/os", headers=auth, json=create)
+    event, previous = env.page.evaluate.await_args.args[1]
+    assert previous == {"id": "existing"}
+    assert event["id"] == result.json()["data"]["event_id"]
+    assert event["startTs"] == 10 and event["endTs"] == 20
+
+
+@pytest.mark.asyncio
+async def test_slow_dial_pad_keeps_the_phone_lease(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    env.page.evaluate.side_effect = ["contacts", None]
+    keys = Mock()
+    keys.first.wait_for = AsyncMock(side_effect=PlaywrightTimeoutError("dial pad still loading"))
+    env.page.locator = Mock(return_value=keys)
+    response = await c.post(path + "/os", headers=auth, json={"type": "open_app", "url": "tel:123"})
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == "module_unavailable"
+    assert (await c.get(path, headers=auth)).status_code == 200
+    env.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_contact_validation_and_sequence_conflicts(api):
+    c, pool = api
+    a, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    start = {"type": "drag_start", "point": [1, 2]}
+    for invalid in (start, {**start, "activation": [1001, 2]}, {"type": "cancel", "point": [1, 2]}):
+        assert (await c.post(a + "/input", headers=auth, json=invalid)).status_code == 422
+    env.page.evaluate.assert_not_awaited()
+    env.page.evaluate.side_effect = [False, True]
+    assert (await c.post(a + "/input", headers=auth, json={"type": "move", "point": [1, 2]})).status_code == 409
+    assert (await c.post(a + "/input", headers=auth, json={**start, "activation": [201, 2]})).status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_capacity_tracks_owned_slots_without_disclosing_phone_identity(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    assert (await client.get("/v1/capacity", headers=auth)).status_code == 403
+    response = await client.get("/v1/capacity", headers=headers("service"))
+    assert response.json() == dict(capacity=2, available=1, active=1, opening=0, closing=0, failed_cleanup=0,
+                                   draining=False)
+    assert (await client.delete(path, headers=auth)).status_code == 204
+    assert (await client.get("/v1/capacity", headers=headers("service"))).json()["available"] == 2
+
+
+@pytest.mark.asyncio
+async def test_lossless_screenshot_and_scroll_stay_in_the_requested_session(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    _, other = await allocate(client)
+    page = next(iter(pool.active.values())).env.page
+    page.screenshot.return_value = b"png"
+    page.evaluate.return_value = 48.5
+    assert (await client.get(path + "/scroll", headers=other)).status_code == 404
+    assert (await client.get(path + "/scroll", headers=auth)).json()["scroll_top"] == 48.5
+    result = await client.get(path + "/screenshot?format=png", headers=auth)
+    assert result.headers["content-type"] == "image/png"
+    page.screenshot.assert_awaited_once_with(type="png")
+    assert (await client.get(path + "/screenshot?format=invalid", headers=auth)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_health_reports_the_deployed_commit(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("MOBILEGYM_COMMIT", "0123abc")
+    assert (await client.get("/health")).json() == {
+        "status": "ok", "api_version": 1, "commit": "0123abc", "draining": False,
+    }
+    monkeypatch.delenv("MOBILEGYM_COMMIT")
+    assert (await client.get("/health")).json()["commit"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_drain_refuses_new_phones_but_keeps_existing_leases(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    assert (await client.post("/v1/drain", headers=auth)).status_code == 403
+    assert (await client.post("/v1/drain", headers=headers("service"))).status_code == 403
+    drained = await client.post("/v1/drain", headers=headers("deploy"))
+    assert drained.status_code == 200
+    assert drained.json()["draining"] is True and drained.json()["active"] == 1
+    assert (await client.get("/health")).json()["draining"] is True
+
+    refused = await client.post("/v1/sessions", json={}, headers=headers("service"))
+    assert refused.status_code == 503
+    assert refused.headers["Retry-After"] == "30"
+    assert (await client.post(path + "/renew", json={"ttl_sec": 60}, headers=auth)).status_code == 200
+    assert (await client.delete(path, headers=auth)).status_code == 204
+    capacity = (await client.get("/v1/capacity", headers=headers("service"))).json()
+    assert capacity["active"] == 0 and capacity["available"] == 0
+    assert (await client.delete("/v1/drain", headers=headers("service"))).status_code == 403
+    resumed = await client.delete("/v1/drain", headers=headers("deploy"))
+    assert resumed.json()["available"] == pool.capacity
+    await allocate(client)
+
+
+@pytest.mark.asyncio
+async def test_drain_heartbeat_cannot_extend_leases_forever(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    phone = next(iter(pool.active.values()))
+    await c.post("/v1/drain", headers=headers("deploy"))
+    first = await c.post(path + "/renew", headers=auth, json={"ttl_sec": 600})
+    deadline = phone.deadline
+    await asyncio.sleep(0.01)
+    await c.post("/v1/drain", headers=headers("deploy"))
+    again = await c.post(path + "/renew", headers=auth, json={"ttl_sec": 600})
+    assert first.status_code == again.status_code == 200
+    assert phone.deadline == deadline
+    await c.delete("/v1/drain", headers=headers("deploy"))
+    await c.post(path + "/renew", headers=auth, json={"ttl_sec": 600})
+    assert phone.deadline > deadline
+
+
+@pytest.mark.asyncio
+async def test_timed_out_operation_invalidates_page_before_followup(api, monkeypatch):
+    c, pool = api
+    path, auth = await allocate(c)
+    phone = next(iter(pool.active.values()))
+    monkeypatch.setattr("service.sessions.OPERATION_TIMEOUT_SEC", 0.02)
+
+    async def stall(*_):
+        await asyncio.Event().wait()
+
+    phone.env.step.side_effect = stall
+    response = await c.post(path + "/actions", headers=auth, json={"type": "HOME"})
+    assert response.status_code == 504
+    assert not phone.busy
+    assert (await c.get(path + "/state", headers=auth)).status_code == 404
+    phone.env.close.assert_awaited_once()
+    assert pool.available == pool.capacity
+
+
+@pytest.mark.asyncio
+async def test_interrupted_deploy_eventually_allows_new_leases(api):
+    client, pool = api
+    await client.post("/v1/drain", headers=headers("deploy"))
+    pool.drain_until -= 61
+    await allocate(client)

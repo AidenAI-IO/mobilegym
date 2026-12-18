@@ -81,7 +81,11 @@ export const StopwatchPage: React.FC = () => {
   };
 
   return (
-    <div className="h-full w-full bg-app-bg relative flex flex-col">
+    <div
+      className="h-full w-full bg-app-bg relative flex flex-col"
+      data-stopwatch-running={running}
+      data-stopwatch-laps={laps.length}
+    >
       <CollapsingToolbar
         title={s.stopwatch_tab}
         bgClass="bg-app-bg"

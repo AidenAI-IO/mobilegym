@@ -72,6 +72,8 @@ export interface SimInputAPI {
       steps?: number;
     },
   ) => Promise<void>;
+  // Split drag across calls while retaining the original event target.
+  contact: (phase: 'drag_start' | 'move' | 'drag_release' | 'cancel', point?: Point, activation?: Point) => Promise<boolean>;
   back: () => void;
   home: () => void;
   /** 打开最近任务（Android RECENT 键） */
@@ -325,7 +327,7 @@ function focusIfFocusable(el: Element, x: number, y: number) {
 }
 
 // Touch 事件分发（用于 swipe，让监听 Touch 事件的组件也能响应）
-function dispatchTouch(el: Element, type: 'touchstart' | 'touchmove' | 'touchend', x: number, y: number) {
+function dispatchTouch(el: Element, type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', x: number, y: number) {
   assertFinite(x, `clientX for ${type}`);
   assertFinite(y, `clientY for ${type}`);
   const touch = new Touch({
@@ -342,8 +344,8 @@ function dispatchTouch(el: Element, type: 'touchstart' | 'touchmove' | 'touchend
     bubbles: true,
     cancelable: true,
     composed: true,
-    touches: type === 'touchend' ? [] : [touch],
-    targetTouches: type === 'touchend' ? [] : [touch],
+    touches: type === 'touchend' || type === 'touchcancel' ? [] : [touch],
+    targetTouches: type === 'touchend' || type === 'touchcancel' ? [] : [touch],
     changedTouches: [touch],
   });
   el.dispatchEvent(e);
@@ -460,7 +462,47 @@ export function initSimInput(): void {
   // 防止 Console/外部并发触发多次 swipe 导致主线程堆积卡顿
   let swipeQueue: Promise<void> = Promise.resolve();
 
+  let contact: { target: Element; at: Point } | undefined;
   const api: SimInputAPI = {
+    contact: async (phase, point, activation) => {
+      if (phase === 'cancel') {
+        if (contact) {
+          const { target, at } = contact;
+          contact = undefined;
+          dispatchTouch(target, 'touchcancel', at.x, at.y);
+          dispatchPointer(target, 'pointercancel', at.x, at.y);
+        }
+        return true;
+      }
+      if (!point) return false;
+      if (phase === 'drag_start') {
+        if (contact || !activation) return false;
+        const { x, y } = point;
+        const target = elFromPoint(x, y) || document.body;
+        contact = { target, at: point };
+        dispatchTouch(target, 'touchstart', x, y);
+        dispatchPointer(target, 'pointerdown', x, y);
+        await sleep(500);
+      }
+      if (!contact) return false;
+      const { target, at } = contact;
+      const end = phase === 'drag_start' ? activation! : point;
+      for (let step = 1; step <= 10; step++) {
+        const x = at.x + (end.x - at.x) * step / 10;
+        const y = at.y + (end.y - at.y) * step / 10;
+        contact.at = { x, y };
+        dispatchTouch(target, 'touchmove', x, y);
+        dispatchPointer(target, 'pointermove', x, y, { buttons: 1 });
+        await sleep(phase === 'drag_start' ? 40 : 20);
+      }
+      if (phase === 'drag_release') {
+        await sleep(200);
+        contact = undefined;
+        dispatchTouch(target, 'touchend', end.x, end.y);
+        dispatchPointer(target, 'pointerup', end.x, end.y);
+      }
+      return true;
+    },
     tap: (x, y, coordOpts) => {
       assertFinite(x, 'tap.x');
       assertFinite(y, 'tap.y');
