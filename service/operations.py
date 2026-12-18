@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import Field, model_validator
 
 from .models import RequestBody
@@ -215,7 +216,11 @@ async def launch(env, body):
         if target == "contacts" and scheme == "tel":
             await page.evaluate("id => window.__OS__.openApp(id, '/?dialpad=true')", target)
             keys = page.locator('button[class*="dialpad-key-height"] > :first-child')
-            await keys.first.wait_for(timeout=3000)
+            try:
+                await keys.first.wait_for(timeout=10_000)
+            except PlaywrightTimeoutError:
+                # Waiting for the keys is read-only. No input is in flight.
+                return {"error": {"code": "module_unavailable", "message": "Dial pad unavailable"}}
             labels = await keys.evaluate_all("els => els.map(e => e.textContent.trim() || e.alt)")
             digits = dial_digits(body.url)
             if any(digit not in labels for digit in digits):

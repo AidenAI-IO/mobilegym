@@ -207,8 +207,10 @@ delivers immediately. Clients own any scheduling. `open_app` accepts a name
 or one HTTP, HTTPS, tel, mailto or SMS URL. Telephone URLs open the dial pad
 without placing a call and replace any previously entered digits. Spaces,
 parentheses, dots and hyphens are ignored. Unsupported characters such as
-`+` return HTTP 422 before the dial pad changes. Inspect the returned `error` for missing records or
-unavailable applications. See OpenAPI for request fields.
+`+` return HTTP 422 before the dial pad changes. If the keys do not appear
+within ten seconds, `open_app` returns `module_unavailable` without entering
+digits or revoking the lease. Inspect the returned `error` for missing records
+or unavailable applications. See OpenAPI for request fields.
 
 ## Seed a phone
 

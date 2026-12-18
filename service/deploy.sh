@@ -69,10 +69,6 @@ print(usage["active"] + usage["opening"] + usage["closing"] - usage["failed_clea
     echo "Waiting for $busy leased phone(s) to be released"
     sleep 10
   done
-  # Stop this exact, idle API while the last drain is fresh. Compose can take
-  # longer than the drain TTL to create its replacement. A heartbeat against
-  # the shared port could accidentally drain the new API.
-  docker stop --time 45 "$api" >/dev/null
 elif [[ -n "$api" ]]; then
   echo "::warning::Host administrator requested replacement without draining leases"
 fi
@@ -88,6 +84,11 @@ if [[ -n "${api_id:-}" ]]; then
     up
   }
   trap rollback EXIT
+  if [[ "$force" != 1 ]]; then
+    # Stop the idle API before the drain expires. Docker may accept the stop
+    # even if the client reports an error, so rollback must already be armed.
+    docker stop --time 45 "$api" >/dev/null
+  fi
 fi
 
 up

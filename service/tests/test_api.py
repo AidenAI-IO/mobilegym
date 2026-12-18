@@ -2,11 +2,12 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 import pytest_asyncio
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import ActionType, MobileGymEnv
 from service.api import create_app
@@ -226,6 +227,22 @@ async def test_os_operations_validate_before_mutation_and_use_phone_token(api):
     assert previous == {"id": "existing"}
     assert event["id"] == result.json()["data"]["event_id"]
     assert event["startTs"] == 10 and event["endTs"] == 20
+
+
+@pytest.mark.asyncio
+async def test_slow_dial_pad_keeps_the_phone_lease(api):
+    c, pool = api
+    path, auth = await allocate(c)
+    env = next(iter(pool.active.values())).env
+    env.page.evaluate.side_effect = ["contacts", None]
+    keys = Mock()
+    keys.first.wait_for = AsyncMock(side_effect=PlaywrightTimeoutError("dial pad still loading"))
+    env.page.locator = Mock(return_value=keys)
+    response = await c.post(path + "/os", headers=auth, json={"type": "open_app", "url": "tel:123"})
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == "module_unavailable"
+    assert (await c.get(path, headers=auth)).status_code == 200
+    env.close.assert_not_awaited()
 
 
 @pytest.mark.asyncio

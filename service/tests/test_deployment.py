@@ -22,6 +22,7 @@ def host(tmp_path):
             echo "docker $* tag=$MOBILEGYM_IMAGE_TAG" >> "$TRACE"
             case "$*" in
               "login "*) cat >/dev/null ;;
+              "stop "*) exit "${STOP_EXIT:-0}" ;;
               "buildx imagetools inspect "*)
                  case "$4" in
                    *-web:*) digest="$WEB_DIGEST" ;;
@@ -112,9 +113,11 @@ def test_healthy_revision_skips_drain_and_pull(host):
     assert code == 0 and "POST" not in log and " pull " not in log and " up " not in log
 
 
-def test_wrong_commit_restores_original_image_ids(host):
-    code, log = host(HEALTH="wrong")
-    assert code and log.count(" up ") == 2
+@pytest.mark.parametrize("failure,starts", [({"HEALTH": "wrong"}, 2), ({"STOP_EXIT": "1"}, 1)])
+def test_replacement_failure_restores_original_image_ids(host, failure, starts):
+    code, log = host(**failure)
+    assert code and log.count(" up ") == starts
+    assert log.index("docker stop") < log.index("image tag")
     assert "image tag sha256:api-old-image" in log and "image tag sha256:web-old-image" in log
     assert "tag=latest" not in log.splitlines()[-1]
 
