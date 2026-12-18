@@ -1,9 +1,28 @@
 # Virtual phone API
 
-Run a private MobileGym instance on the same machine as your client. Each
-session owns an isolated headless Chromium browser, started on demand. One
-process manages the session registry and limits concurrent phones. Clients
-need only HTTP, a service key for allocation and a token per phone.
+Run MobileGym as a persistent service or start a development instance locally.
+A single API worker leases virtual phones to clients over HTTP. A service
+key authorizes allocation and a session token controls one phone.
+
+## Browser page pool
+
+By default the service accepts eight simultaneous phones, with up to four
+tabs sharing one Chromium browser and browser context. Browsers start on
+demand. The first four concurrent leases use one browser and the fifth starts
+a second. Each lease gets a new tab. Closing a phone releases its tab and
+closing the last tab in a group stops that browser and its Playwright driver.
+A released or expired token cannot access the next phone.
+
+The simulator uses a separate storage namespace for each tab, including its
+app state and IndexedDB file system. The service forces `storageIsolation=tab`
+and checks it before handing out a phone. Tabs share browser resources,
+including origin quotas and cookies. Use page pooling for trusted clients.
+For separate browser processes, set `MOBILEGYM_ISOLATION=browsers` and size
+`MOBILEGYM_CAPACITY` for the higher per-phone cost.
+
+If Chromium disconnects, all phones in that group lose their state. Reset the
+affected sessions to create fresh tabs in a replacement browser. Other groups
+continue running. The service never replays interrupted actions.
 
 ## Start with Docker Compose
 
@@ -12,13 +31,13 @@ environment and use the same shell for shutdown.
 
 ```bash
 export MOBILEGYM_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-docker compose -f service/compose.yaml up -d --build --wait
+docker compose -f service/compose.yaml up -d --build --pull never --wait
 curl -fsS http://127.0.0.1:9090/health
 ```
 
 Compose starts an internal web preview and a single API worker. Only the API
 is published on host loopback. Set `MOBILEGYM_PORT` to change the host port
-and `MOBILEGYM_CAPACITY` to change the browser limit (default 2). For access
+and `MOBILEGYM_CAPACITY` to change the phone limit. For access
 from another machine, use a private tunnel or a TLS proxy with access controls.
 Set `MOBILEGYM_ACTION_DELAY_SEC` before startup to adjust the settling delay
 (default 0.8 seconds). Use the same delay when comparing environments.
@@ -51,7 +70,7 @@ Wait for the startup message, then open [the API explorer](http://127.0.0.1:9090
 The [OpenAPI document](http://127.0.0.1:9090/openapi.json) describes the request
 schemas and response types. Set `MOBILEGYM_WEB_URL` to change the simulator URL
 (default `http://127.0.0.1:4173`) and `MOBILEGYM_CAPACITY` to change the number
-of simultaneous browsers (default 2). Run one Uvicorn worker. A process
+of simultaneous phones. Run one Uvicorn worker. A process
 restart ends all sessions. Keep the API on loopback for local development.
 The service has no TLS termination, public access controls or shared storage.
 
@@ -126,7 +145,7 @@ An action includes the simulator's normal settling delay and capture.
 `Server-Timing` reports server processing through response preparation in
 milliseconds. Record client elapsed time separately for transport comparisons.
 
-- A full instance returns 429 with `Retry-After`. Starting and closing phones count towards capacity. A failed cleanup keeps its slot reserved until restart.
+- A full instance returns 429 and a draining one returns 503, both with `Retry-After`. Starting and closing phones count towards capacity. A failed cleanup keeps its slot reserved until restart.
 - Missing credentials return 401. An invalid creation key returns 403.
   A missing, released, expired or mismatched session returns 404.
 - Send one operation at a time per phone. Overlap returns 409. Renew before
@@ -196,22 +215,116 @@ can persist.
 
 ## Operate a persistent instance
 
-Run `docker compose -f service/compose.yaml -f service/compose.host.yaml up -d --build --wait`
-on a Docker host with the service key provisioned outside the checkout. The
-host override enables restart on daemon restart or process exit. Configure a
-private tunnel from clients or terminate TLS at an authenticated reverse proxy.
-Only port 9090 on host loopback is published. Keep the web preview private.
-Use one API worker per instance. Start with two phones and size memory and
-shared memory under representative load before raising capacity.
+Every push to `main` runs `.github/workflows/phone-service-deploy.yml`. It
+publishes `ghcr.io/aidenai-io/mobilegym-web` and `ghcr.io/aidenai-io/mobilegym-api`
+tagged with the commit SHA and `latest`. The API image reports that commit in
+`GET /health` as `commit`, so clients can record which simulator produced a result.
+
+The deploy job runs on a GitHub-hosted runner and connects to a restricted
+SSH account on the Docker host. It sends the SHA, actor and short-lived
+read-only package token over standard input. The server checks that the SHA
+belongs to the public fork's main history, logs in to GHCR using a temporary
+Docker config and runs the root-owned copy of `service/deploy.sh`.
+
+1. Pull the web and API images for that SHA before blocking new sessions.
+2. Call `POST /v1/drain` with the deployment key every ten seconds. New
+   allocations receive 503 and `Retry-After`. Existing leases can continue.
+   The drain expires after 60 seconds without a refresh.
+3. Wait for active, opening and closing phones. After
+   `MOBILEGYM_DRAIN_TIMEOUT_SEC` (default 1800 seconds), fail the job and
+   call `DELETE /v1/drain` to reopen the original service. Stop persistent
+   clients before retrying.
+4. Replace both containers and check the commit returned by `/health`.
+   Expect a brief interruption during replacement. If startup or version
+   verification fails, attempt to restore the previous local image pair.
+   A successful deployment updates `/data/mobilegym/current` and `service.env`.
+
+### Provision the Docker host
+
+Use a trusted Linux host with Docker Compose v2, Bash, curl, Python 3,
+flock and OpenSSH. As an administrator, install these files from a reviewed
+checkout. Repeat the installation when the host scripts or Compose files
+change. Ordinary app and API releases only need the new images.
+
+```bash
+install -d -m 700 /data/mobilegym/host/service
+install -m 600 service/compose.yaml service/compose.host.yaml /data/mobilegym/host/service/
+install -m 755 service/deploy.sh /data/mobilegym/host/service/
+install -m 755 service/receive-release.sh /usr/local/sbin/mobilegym-release
+```
+
+Keep `/data/mobilegym/service.env` root-owned with mode 0600. Use shell-safe
+values and distinct random hexadecimal keys. This file is sourced by Bash.
+
+| Host setting | Purpose |
+| --- | --- |
+| `MOBILEGYM_API_KEY` | Client key for phone allocation and capacity |
+| `MOBILEGYM_DEPLOY_KEY` | Private host key for drain and resume |
+| `MOBILEGYM_CAPACITY` | Maximum concurrent phones (default 8) |
+| `MOBILEGYM_ISOLATION` | `pages` (default) or `browsers` |
+| `MOBILEGYM_PAGES_PER_BROWSER` | Maximum phones per Chromium in page mode (default 4) |
+| `MOBILEGYM_BIND` | Keep `127.0.0.1` for SSH access |
+| `MOBILEGYM_PORT` | Keep `9090` for the benchmark tunnel and deployment check |
+| `MOBILEGYM_ACTION_DELAY_SEC` | Set to `1.0` for comparable benchmark runs |
+
+Create a dedicated system account `mg-deploy` with public-key authentication,
+a root-owned home and a dedicated key. Configure sshd for this user with
+`DisableForwarding yes`, `PermitTTY no` and
+`ForceCommand /usr/bin/sudo -n /usr/local/sbin/mobilegym-release`. Validate
+the configuration with `sshd -t` before reloading. Restrict its sudoers
+entry to this command without arguments and validate it with `visudo`.
+
+```text
+mg-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mobilegym-release ""
+```
+
+Set two Actions secrets in the MobileGym repository.
+
+- `MOBILEGYM_DEPLOY_SSH_KEY` is the dedicated OpenSSH private key for this account.
+- `MOBILEGYM_DEPLOY_KNOWN_HOSTS` is a single verified known_hosts line of
+  the form `hostname ssh-ed25519 public-key`. Use a hostname or IPv4 address
+  reachable from GitHub Actions on port 22. Verify the fingerprint separately.
+
+Keep the phone and drain keys on the server. Give trusted clients only the
+phone key and a separate forwarding account. The release account accepts
+`check` on standard input for a read-only health probe.
+
+### Deploy an existing release or move hosts
+
+In **Actions → Phone service release → Run workflow**, choose `main` and set
+`image_commit` to the full SHA of a previously published pair to roll back.
+This leaves `latest` unchanged. An empty input builds and publishes the
+current `main`. Local development image tags cannot be deployed from GHCR.
+
+For a move, pause releases, provision the new host, update the two deployment
+secrets and deploy the recorded SHA. Test a lease from the client network
+before switching the client tunnel or URL. Keep the old host until
+`active`, `opening` and `closing` reach zero. Stop the old stack from its
+checkout with the original environment and project name. Browser state and
+session tokens cannot move between processes.
+
+### Connectivity and monitoring
+
+Use SSH forwarding for clients outside the host.
+The API has no TLS, so keep it on a private network, or terminate TLS at an
+authenticated reverse proxy. Keep the web preview private. Use one API worker
+per instance. Measure memory, shared memory, action latency and error rates
+under representative load before raising capacity. Keep the number of pages
+per browser within the [recommended range](../bench_env/docs/KNOWN_ISSUES.md).
+
+To run a persistent instance by hand, use
+`docker compose -f service/compose.yaml -f service/compose.host.yaml up -d --wait`
+with the variables above. Add `--build` to build from the checkout instead of
+pulling. The host override restarts containers after a daemon restart or a
+process exit.
 
 Poll `/health` for process liveness and `GET /v1/capacity` with the service
-bearer key for active, opening, closing and available slots. Alert on a nonzero
-`failed_cleanup` or persistent exhaustion. Inspect `docker compose -f service/compose.yaml logs --tail 100 api`.
-A failed health probe alone does not restart a running container. Drain clients
-before restarting, rotating the key, upgrading or rolling back to a known Git
-revision. Recreate both containers together with the same Compose command
-and `--force-recreate`. A restart discards all in-memory sessions. Clients
-must reset before their next task and must never replay an interrupted action.
+bearer key for active, opening, closing and available slots and the drain
+state. Alert on a nonzero `failed_cleanup` or persistent exhaustion. Inspect
+`docker compose -f service/compose.yaml logs --tail 100 api`. A failed health
+probe alone does not restart a running container. A restart discards all
+in-memory sessions. Clients must reset before their next task and must never
+replay an interrupted action.
 
 Use the session token with `GET /scroll` to read the main scroll container's
 `scroll_top` in CSS pixels (null if absent). Use `GET /screenshot?format=png`
@@ -223,3 +336,8 @@ for a lossless frame when the client will re-encode the image.
 python -m pip install httpx pytest-asyncio
 python -m pytest -q --asyncio-mode=auto service/tests
 ```
+
+To include the Chromium storage-isolation test, install Playwright Chromium,
+start the web preview and run the suite with
+`MOBILEGYM_TEST_WEB_URL=http://127.0.0.1:4173`. The test launches its own
+browser and exercises two simultaneous phones, reset and lease replacement.

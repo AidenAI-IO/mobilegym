@@ -27,7 +27,7 @@ async def allocate(client, ttl=60):
 @pytest_asyncio.fixture
 async def api():
     pool = Sessions(2, AsyncMock)
-    app = create_app(key="service", sessions=pool)
+    app = create_app(key="service", sessions=pool, deploy_key="deploy")
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
             yield c, pool
@@ -245,7 +245,8 @@ async def test_capacity_tracks_owned_slots_without_disclosing_phone_identity(api
     path, auth = await allocate(client)
     assert (await client.get("/v1/capacity", headers=auth)).status_code == 403
     response = await client.get("/v1/capacity", headers=headers("service"))
-    assert response.json() == dict(capacity=2, available=1, active=1, opening=0, closing=0, failed_cleanup=0)
+    assert response.json() == dict(capacity=2, available=1, active=1, opening=0, closing=0, failed_cleanup=0,
+                                   draining=False)
     assert (await client.delete(path, headers=auth)).status_code == 204
     assert (await client.get("/v1/capacity", headers=headers("service"))).json()["available"] == 2
 
@@ -264,3 +265,46 @@ async def test_lossless_screenshot_and_scroll_stay_in_the_requested_session(api)
     assert result.headers["content-type"] == "image/png"
     page.screenshot.assert_awaited_once_with(type="png")
     assert (await client.get(path + "/screenshot?format=invalid", headers=auth)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_health_reports_the_deployed_commit(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("MOBILEGYM_COMMIT", "0123abc")
+    assert (await client.get("/health")).json() == {
+        "status": "ok", "api_version": 1, "commit": "0123abc", "draining": False,
+    }
+    monkeypatch.delenv("MOBILEGYM_COMMIT")
+    assert (await client.get("/health")).json()["commit"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_drain_refuses_new_phones_but_keeps_existing_leases(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    assert (await client.post("/v1/drain", headers=auth)).status_code == 403
+    assert (await client.post("/v1/drain", headers=headers("service"))).status_code == 403
+    drained = await client.post("/v1/drain", headers=headers("deploy"))
+    assert drained.status_code == 200
+    assert drained.json()["draining"] is True and drained.json()["active"] == 1
+    assert (await client.get("/health")).json()["draining"] is True
+
+    refused = await client.post("/v1/sessions", json={}, headers=headers("service"))
+    assert refused.status_code == 503
+    assert refused.headers["Retry-After"] == "30"
+    assert (await client.post(path + "/renew", json={"ttl_sec": 60}, headers=auth)).status_code == 200
+    assert (await client.delete(path, headers=auth)).status_code == 204
+    capacity = (await client.get("/v1/capacity", headers=headers("service"))).json()
+    assert capacity["active"] == 0 and capacity["available"] == 0
+    assert (await client.delete("/v1/drain", headers=headers("service"))).status_code == 403
+    resumed = await client.delete("/v1/drain", headers=headers("deploy"))
+    assert resumed.json()["available"] == pool.capacity
+    await allocate(client)
+
+
+@pytest.mark.asyncio
+async def test_interrupted_deploy_eventually_allows_new_leases(api):
+    client, pool = api
+    await client.post("/v1/drain", headers=headers("deploy"))
+    pool.drain_until -= 61
+    await allocate(client)

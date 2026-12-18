@@ -3,3 +3,5 @@ services:
     restart: unless-stopped
   api:
     restart: unless-stopped
+    environment:
+      MOBILEGYM_DEPLOY_KEY: ${MOBILEGYM_DEPLOY_KEY:-}

@@ -46,10 +46,24 @@ class Sessions:
         self.active: dict[str, Session] = {}
         self.opening = 0
         self.closing: set[asyncio.Task] = set()
+        # Set before a deployment replaces this process. Existing leases continue.
+        self.drain_until = 0.0
+
+    @property
+    def draining(self) -> bool:
+        return time.monotonic() < self.drain_until
+
+    @property
+    def available(self) -> int:
+        if self.draining:
+            return 0
+        return max(0, self.capacity - len(self.active) - self.opening - len(self.closing))
 
     async def create(self, ttl: int) -> CreatedSession:
+        if self.draining:
+            raise HTTPException(503, "Service is draining for a restart", headers={"Retry-After": "30"})
         # Reserve before the first await, including while Chromium is starting.
-        if len(self.active) + self.opening + len(self.closing) >= self.capacity:
+        if not self.available:
             raise HTTPException(429, "No available phones", headers={"Retry-After": "1"})
         session = Session(self.factory())
         self.opening += 1

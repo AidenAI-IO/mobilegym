@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -19,6 +20,7 @@ from .models import (
     PhoneInput, Reset, SessionInfo, StartContact, StatePatch, to_action,
 )
 from .operations import Operation, operate
+from .page_pool import PagePool
 from .sessions import Session, Sessions
 
 
@@ -28,9 +30,12 @@ def bearer(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBear
     return auth.credentials
 
 
-def create_app(*, key: str, sessions: Sessions) -> FastAPI:
+def create_app(*, key: str, sessions: Sessions, deploy_key: str = "") -> FastAPI:
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ValueError("Set MOBILEGYM_API_KEY to a nonempty ASCII token without spaces")
+
+    if deploy_key and (not deploy_key.isascii() or any(c.isspace() for c in deploy_key) or deploy_key == key):
+        raise ValueError("Set MOBILEGYM_DEPLOY_KEY to a separate ASCII token without spaces")
 
     @asynccontextmanager
     async def lifespan(app):
@@ -70,24 +75,47 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "api_version": 1}
+        # The image build records its Git commit so clients can attribute results.
+        return {
+            "status": "ok", "api_version": 1,
+            "commit": os.getenv("MOBILEGYM_COMMIT") or "unknown",
+            "draining": sessions.draining,
+        }
 
     def service_owner(token: str = Depends(bearer)):
         if not secrets.compare_digest(key, token):
             raise HTTPException(403, "Invalid service key")
 
-    @app.get("/v1/capacity", dependencies=[Depends(service_owner)])
-    async def capacity():
-        active = len(sessions.active)
-        closing = len(sessions.closing)
+    def usage():
         return {
             "capacity": sessions.capacity,
-            "active": active,
+            "active": len(sessions.active),
             "opening": sessions.opening,
-            "closing": closing,
+            "closing": len(sessions.closing),
             "failed_cleanup": sum(task.done() for task in sessions.closing),
-            "available": max(0, sessions.capacity - active - sessions.opening - closing),
+            "available": sessions.available,
+            "draining": sessions.draining,
         }
+
+    @app.get("/v1/capacity", dependencies=[Depends(service_owner)])
+    async def capacity():
+        return usage()
+
+    def deployer(token: str = Depends(bearer)):
+        if not deploy_key or not secrets.compare_digest(deploy_key, token):
+            raise HTTPException(403, "Deployment access required")
+
+    @app.post("/v1/drain", dependencies=[Depends(deployer)])
+    async def drain():
+        # The deployer refreshes the deadline until replacement. If the job
+        # disappears, the old service automatically resumes accepting phones.
+        sessions.drain_until = time.monotonic() + 60
+        return usage()
+
+    @app.delete("/v1/drain", dependencies=[Depends(deployer)])
+    async def resume():
+        sessions.drain_until = 0
+        return usage()
 
     @app.post("/v1/sessions", status_code=201, dependencies=[Depends(service_owner)])
     async def create(body: Lease) -> CreatedSession:
@@ -234,13 +262,25 @@ def create_app(*, key: str, sessions: Sessions) -> FastAPI:
 
 def from_env() -> FastAPI:
     url = os.getenv("MOBILEGYM_WEB_URL", "http://127.0.0.1:4173")
-    capacity = int(os.getenv("MOBILEGYM_CAPACITY", "2"))
+    capacity = int(os.getenv("MOBILEGYM_CAPACITY", "8"))
+    isolation = os.getenv("MOBILEGYM_ISOLATION", "pages")
 
     delay = float(os.getenv("MOBILEGYM_ACTION_DELAY_SEC", "0.8"))
     if not math.isfinite(delay) or delay < 0:
         raise ValueError("MOBILEGYM_ACTION_DELAY_SEC must be finite and nonnegative")
 
-    def new_phone():
-        return MobileGymEnv(url=url, headless=True, verbose=False, delay_after_action=delay)
+    if isolation == "pages":
+        pool = PagePool(
+            url=url, delay=delay, pages_per_browser=int(os.getenv("MOBILEGYM_PAGES_PER_BROWSER", "4")),
+        )
+        new_phone = pool.new_phone
+    elif isolation == "browsers":
+        new_phone = partial(MobileGymEnv, url=url, headless=True, verbose=False, delay_after_action=delay)
+    else:
+        raise ValueError("MOBILEGYM_ISOLATION must be pages or browsers")
 
-    return create_app(key=os.getenv("MOBILEGYM_API_KEY", ""), sessions=Sessions(capacity, new_phone))
+    return create_app(
+        key=os.getenv("MOBILEGYM_API_KEY", ""),
+        deploy_key=os.getenv("MOBILEGYM_DEPLOY_KEY", ""),
+        sessions=Sessions(capacity, new_phone),
+    )

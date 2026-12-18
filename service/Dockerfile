@@ -35,5 +35,8 @@ COPY apps/ apps/
 COPY system/ system/
 COPY os/ os/
 COPY service/*.py service/
+# Last, so a new commit reuses every earlier layer.
+ARG MOBILEGYM_COMMIT=unknown
+ENV MOBILEGYM_COMMIT=${MOBILEGYM_COMMIT}
 USER pwuser
 CMD ["python", "-m", "uvicorn", "service.api:from_env", "--factory", "--host", "0.0.0.0", "--port", "9090", "--workers", "1"]
