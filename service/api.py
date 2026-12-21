@@ -286,9 +286,16 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
             # This read-only poll has a short caller deadline. Do not evict
             # the phone as an interrupted action or retry with a larger frame.
             return Response(status_code=204)
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return Response(status_code=204)
-        data = await asyncio.to_thread(stability_grid, frame)
+        try:
+            # The worker only reads captured bytes, so a late result need
+            # not keep the phone busy or invalidate its lease.
+            async with asyncio.timeout(remaining):
+                data = await asyncio.to_thread(stability_grid, frame)
+        except TimeoutError:
+            return Response(status_code=204)
         if time.monotonic() >= deadline:
             return Response(status_code=204)
         return Response(data, media_type="application/octet-stream")

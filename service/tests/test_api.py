@@ -3,6 +3,7 @@
 import asyncio
 import io
 import struct
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -336,6 +337,29 @@ async def test_lossless_screenshot_and_scroll_stay_in_the_requested_session(api)
     for invalid in ("0", "101", "bad"):
         assert (await client.get(path + "/screenshot?quality=" + invalid, headers=auth)).status_code == 422
     assert (await client.get(path + "/screenshot?format=invalid", headers=auth)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_slow_grid_processing_releases_the_phone_before_the_worker_finishes(api, monkeypatch):
+    client, pool = api
+    path, auth = await allocate(client)
+    page = next(iter(pool.active.values())).env.page
+    page.screenshot.return_value = b"frame"
+    started, resume = threading.Event(), threading.Event()
+
+    def blocked_grid(frame):
+        started.set()
+        resume.wait(5)
+        return b"late"
+
+    monkeypatch.setattr("service.api.stability_grid", blocked_grid)
+    try:
+        async with asyncio.timeout(2):
+            result = await client.get(path + "/stability-grid?timeout_ms=100", headers=auth)
+            assert started.is_set() and result.status_code == 204
+            assert (await client.get(path + "/screenshot", headers=auth)).content == b"frame"
+    finally:
+        resume.set()
 
 
 @pytest.mark.asyncio
