@@ -144,6 +144,7 @@ the token. All paths below are relative to `/v1/sessions/{id}`.
 | DELETE | Revoke access immediately. Return 204 once closed or 202 if cleanup continues after 15 seconds |
 | POST /reset | Reset and preload optional `app_ids`, then return 204 |
 | GET /screenshot | Return JPEG by default or PNG with `format=png` |
+| GET /stability-grid | Sample the current screen for motion detection within `timeout_ms` (1–30000) |
 | POST /actions | Apply one action and return its resulting JPEG, or 204 without a screenshot with `capture=false` |
 | POST /input | Send keyboard input, dismiss a panel or advance a drag and return 204 |
 | POST /os | Use a typed operation on the simulated OS and return JSON |
@@ -393,6 +394,18 @@ Use the session token with `GET /scroll` to read the main scroll container's
 for a lossless frame. When `GET /health` reports `jpeg_quality: true`, request
 `GET /screenshot?format=jpeg&quality=80` for a browser-encoded JPEG. Quality
 ranges from 1 to 100 and defaults to 80.
+
+When `GET /health` advertises `stability_grid_v1: true`, a phone client can
+poll `GET /stability-grid?timeout_ms=500` with its session token. Each poll
+takes a fresh PNG at CSS resolution, excludes the top 8% of the screen and
+divides the rest into 40 columns and 80 rows. Each block samples every second
+pixel in both axes starting at its top left. The response contains 25,600
+bytes in row-major order, with two little-endian unsigned 32-bit integers per
+block giving the sum of luminance values and the sample count.
+
+HTTP 204 indicates that no sample was available within the polling budget.
+The session remains usable. Treat this as an inconclusive wait and request
+a regular screenshot for observation. A grid has no input coordinates.
 
 ## Offline tests
 

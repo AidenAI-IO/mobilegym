@@ -25,6 +25,7 @@ from .models import (
 from .operations import Operation, operate
 from .page_pool import PagePool, ServicePhone
 from .sessions import Session, Sessions
+from .stability import stability_grid
 
 
 def bearer(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
@@ -93,7 +94,7 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
     async def health():
         # The image build records its Git commit so clients can attribute results.
         return {
-            "status": "ok", "api_version": 1, "jpeg_quality": True,
+            "status": "ok", "api_version": 1, "jpeg_quality": True, "stability_grid_v1": True,
             "commit": os.getenv("MOBILEGYM_COMMIT") or "unknown",
             "draining": sessions.draining,
         }
@@ -272,6 +273,25 @@ def create_app(*, key: str, sessions: Sessions, deploy_key: str = "", scroll_lab
             """() => document.querySelector('[data-scroll-container="main"]')?.scrollTop ?? null"""
         )
         return {"scroll_top": offset}
+
+    @app.get(path + "/stability-grid", response_class=Response, responses={
+        200: {"content": {"application/octet-stream": {}}},
+        204: {"description": "The polling budget expired"},
+    })
+    async def sample_screen(phone: Phone, timeout_ms: Annotated[int, Query(ge=1, le=30000)]):
+        deadline = time.monotonic() + timeout_ms / 1000
+        try:
+            frame = await phone.env.page.screenshot(type="png", scale="css", timeout=timeout_ms)
+        except PlaywrightTimeoutError:
+            # This read-only poll has a short caller deadline. Do not evict
+            # the phone as an interrupted action or retry with a larger frame.
+            return Response(status_code=204)
+        if time.monotonic() >= deadline:
+            return Response(status_code=204)
+        data = await asyncio.to_thread(stability_grid, frame)
+        if time.monotonic() >= deadline:
+            return Response(status_code=204)
+        return Response(data, media_type="application/octet-stream")
 
     jpeg = {200: {"content": {"image/jpeg": {}}}}
 
