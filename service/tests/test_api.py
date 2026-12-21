@@ -1,12 +1,16 @@
 """HTTP contract tests. No network, browser or provider credentials required."""
 
 import asyncio
+import io
+import struct
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 import pytest_asyncio
+from PIL import Image
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from bench_env.env import ActionType, MobileGymEnv
@@ -336,11 +340,70 @@ async def test_lossless_screenshot_and_scroll_stay_in_the_requested_session(api)
 
 
 @pytest.mark.asyncio
+async def test_slow_grid_processing_releases_the_phone_before_the_worker_finishes(api, monkeypatch):
+    client, pool = api
+    path, auth = await allocate(client)
+    page = next(iter(pool.active.values())).env.page
+    page.screenshot.return_value = b"frame"
+    started, resume = threading.Event(), threading.Event()
+
+    def blocked_grid(frame):
+        started.set()
+        resume.wait(5)
+        return b"late"
+
+    monkeypatch.setattr("service.api.stability_grid", blocked_grid)
+    try:
+        async with asyncio.timeout(2):
+            result = await client.get(path + "/stability-grid?timeout_ms=100", headers=auth)
+            assert started.is_set() and result.status_code == 204
+            assert (await client.get(path + "/screenshot", headers=auth)).content == b"frame"
+    finally:
+        resume.set()
+
+
+@pytest.mark.asyncio
+async def test_stability_grid_samples_fresh_css_frames_and_preserves_the_lease_on_timeout(api):
+    client, pool = api
+    path, auth = await allocate(client)
+    _, other = await allocate(client)
+    page = next(iter(pool.active.values())).env.page
+    endpoint = path + "/stability-grid"
+    for budget in (0, 30001):
+        assert (await client.get(endpoint, params={"timeout_ms": budget}, headers=auth)).status_code == 422
+    endpoint += "?timeout_ms=1500"
+    assert (await client.get(endpoint, headers=other)).status_code == 404
+    page.screenshot.assert_not_awaited()
+    page.screenshot.side_effect = PlaywrightTimeoutError("poll expired")
+    assert (await client.get(endpoint, headers=auth)).status_code == 204
+
+    page.screenshot.side_effect = None
+    for value in (0, 200):
+        image = Image.new("L", (360, 800), 10)
+        image.paste(255, (0, 0, 360, 64))  # status bar
+        image.paste(value, (0, 64, 9, 73))
+        image.paste(70, (351, 790, 360, 800))
+        image.putpixel((1, 65), 255)  # between samples
+        frame = io.BytesIO()
+        image.save(frame, format="PNG")
+        page.screenshot.return_value = frame.getvalue()
+        result = await client.get(endpoint, headers=auth)
+        page.screenshot.assert_awaited_with(type="png", scale="css", timeout=1500)
+        assert result.status_code == 200 and result.headers["content-type"] == "application/octet-stream"
+        cells = list(struct.iter_unpack("<II", result.content))
+        assert len(cells) == 40 * 80
+        assert cells[0] == (value * 25, 25)
+        assert cells[-1] == (70 * 25, 25)
+        assert all(total == 10 * count and count > 0 for total, count in cells[1:-1])
+
+
+@pytest.mark.asyncio
 async def test_health_reports_the_deployed_commit(api, monkeypatch):
     client, _ = api
     monkeypatch.setenv("MOBILEGYM_COMMIT", "0123abc")
     assert (await client.get("/health")).json() == {
         "status": "ok", "api_version": 1, "commit": "0123abc", "draining": False, "jpeg_quality": True,
+        "stability_grid_v1": True,
     }
     monkeypatch.delenv("MOBILEGYM_COMMIT")
     assert (await client.get("/health")).json()["commit"] == "unknown"
